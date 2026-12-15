@@ -1,0 +1,19 @@
+{
+  "bot_token": "123456789:YOUR_BOT_TOKEN",
+  "allowed_user_ids": [123456789],
+  "state_dir": "~/.tgagent",
+  "workspace_root": "~/.tgagent/workspaces",
+  "qoder_home": "~/.qoder",
+  "qodercli_path": "qodercli",
+  "base_url": null,
+  "base_file_url": null,
+  "models": null,
+  "default_model": null,
+  "default_effort": "max",
+  "ephemeral_ttl_s": 5.0,
+  "max_upload_mb": null,
+  "quiet_window_s": 1.4,
+  "max_batch_wait_s": 5.0,
+  "outbox_enabled": true,
+  "log_level": "INFO"
+}

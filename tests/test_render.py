@@ -1,0 +1,113 @@
+import asyncio
+import unittest
+
+from tgagent.render import TurnRenderer
+from tgagent.ui import md_to_html
+from tests.fake_ui import FakeMessenger
+
+
+class TestRenderer(unittest.IsolatedAsyncioTestCase):
+    async def test_streaming_success(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid1", ephemeral_ttl_s=0)
+        await r.start()
+        self.assertEqual(len(ui.visible()), 1)
+        self.assertIn("Working", ui.visible()[0]["text"])
+        self.assertNotIn("Thinking", ui.visible()[0]["text"])
+        self.assertIsNotNone(ui.visible()[0]["markup"])
+
+        await r.add_thinking("Let me think")
+        await r.add_thinking(" more")
+        await r.live.flush()
+        self.assertTrue(any("Let me think more" in t and "Thinking" in t for t in ui.visible_texts()))
+
+        await r.add_text("Hel")
+        await r.add_text("lo **world**")
+        await r.answer.flush()
+        self.assertTrue(any("<b>world</b>" in t for t in ui.visible_texts()))
+
+        await r.on_tool_start("tool1", "Bash", {"command": "echo hi"})
+        self.assertTrue(any("Bash" in t and "echo hi" in t for t in ui.visible_texts()))
+        await r.on_tool_result("tool1", "hi", False)
+        self.assertTrue(any("✅" in t for t in ui.visible_texts()))
+
+        await r.finish(ok=True, stopped=False, error=None, result_text="Hello **world**",
+                       duration_s=1.5, tool_count=1, num_turns=1)
+
+        texts = ui.visible_texts()
+        self.assertIn(md_to_html("Hello **world**"), texts)
+        live = next(m for m in ui.visible() if "Done" in m["text"])
+        self.assertIn("Done", live["text"])
+        self.assertIn("1 tools", live["text"])
+        self.assertIsNone(live["markup"])
+        # thinking tail stays in the (TTL-managed) live block
+        self.assertIn("Let me think more", live["text"])
+        self.assertNotIn("Status", live["text"])
+
+    async def test_finish_error(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid2", ephemeral_ttl_s=0)
+        await r.start()
+        await r.finish(ok=False, stopped=False, error="quota exceeded", result_text=None,
+                       duration_s=0.5, tool_count=0, num_turns=0)
+        texts = ui.visible_texts()
+        self.assertTrue(any("Failed" in t for t in texts))
+        self.assertTrue(any("Agent error" in t and "quota exceeded" in t for t in texts))
+
+    async def test_finish_stopped_keeps_partial(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid3", ephemeral_ttl_s=0)
+        await r.start()
+        await r.add_text("partial answer")
+        await r.finish(ok=False, stopped=True, error=None, result_text=None,
+                       duration_s=0.7, tool_count=0, num_turns=0)
+        texts = ui.visible_texts()
+        self.assertTrue(any("Stopped" in t for t in texts))
+        self.assertIn(md_to_html("partial answer"), texts)
+
+    async def test_long_answer_split(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid4", ephemeral_ttl_s=0)
+        await r.start()
+        long_text = "\n".join(f"line {i} " + "z" * 40 for i in range(300))
+        await r.finish(ok=True, stopped=False, error=None, result_text=long_text,
+                       duration_s=2.0, tool_count=0, num_turns=1)
+        answer_msgs = [m for m in ui.visible() if "line 0" in m["text"] or "line 299" in m["text"] or "z" in m["text"]]
+        self.assertGreaterEqual(len(answer_msgs), 2)
+        for m in ui.visible():
+            self.assertLessEqual(len(m["text"]), 4096)
+        joined = "\n".join(m["text"] for m in ui.visible())
+        self.assertIn("line 299", joined)
+
+    async def test_ttl_autodelete_live_and_tools(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid5", ephemeral_ttl_s=0.05)
+        await r.start()
+        await r.add_thinking("some thoughts")
+        await r.on_tool_start("t1", "Bash", {"command": "echo hi"})
+        await r.on_tool_result("t1", "hi", False)
+        self.assertTrue(any("Bash" in t for t in ui.visible_texts()))
+        await r.finish(ok=True, stopped=False, error=None, result_text="final answer",
+                       duration_s=0.2, tool_count=1, num_turns=1)
+        self.assertTrue(any("Done" in t and "some thoughts" in t for t in ui.visible_texts()))
+        await asyncio.sleep(0.2)
+        texts = ui.visible_texts()
+        self.assertFalse(any("Done" in t for t in texts))
+        self.assertFalse(any("Bash" in t for t in texts))
+        self.assertFalse(any("some thoughts" in t for t in texts))
+        self.assertIn(md_to_html("final answer"), texts)
+
+    async def test_keep_stopped_and_failed_status(self):
+        for stopped in (True, False):
+            ui = FakeMessenger()
+            r = TurnRenderer(ui, 1, 0, "tidx", ephemeral_ttl_s=0.05)
+            await r.start()
+            await r.finish(ok=False, stopped=stopped, error=None if stopped else "boom",
+                           result_text=None, duration_s=0.1, tool_count=0, num_turns=0)
+            await asyncio.sleep(0.2)
+            label = "Stopped" if stopped else "Failed"
+            self.assertTrue(any(label in t for t in ui.visible_texts()), label)
+
+
+if __name__ == "__main__":
+    unittest.main()

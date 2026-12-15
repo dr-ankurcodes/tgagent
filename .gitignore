@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+*.log
+config.json
+state.db
+.tgagent/
+workspaces/
+pylibs/
+.DS_Store
