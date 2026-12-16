@@ -12,7 +12,7 @@ from typing import Any
 from . import utils
 from .config import Config
 from .db import Database, PendingFileRow, TopicRow
-from .models import ModelEntry, load_catalog, model_label
+from .models import ModelEntry, load_catalog, load_effort_info, model_label
 from .runner import MAX_PROMPT_BYTES, TurnRunner
 from .ui import Messenger, esc
 
@@ -484,7 +484,7 @@ class Topic:
             "━━━━━━━━━━━━━━━━━━\n"
             "🧹 Conversation history deleted from the server — cannot be recovered.\n"
             f"{note}\n"
-            f"🤖 Model: <b>{esc(self.model_display())}</b> · 🎚 Effort: <b>{esc(self.effective_effort() or 'CLI default')}</b>"
+            f"🤖 Model: <b>{esc(self.model_display())}</b> · 🎚 Effort: <b>{esc(self.effort_display())}</b>"
         )
 
     async def clear(self, *, delete_files: bool, edit_message_id: int | None = None) -> None:
@@ -551,7 +551,22 @@ class Topic:
     def effective_effort(self) -> str | None:
         if self.effort:
             return self.effort
-        return self.cfg.default_effort or None
+        mid = self.effective_model() or self.mgr.cli_default_model
+        if mid and mid in self.mgr.effort_caps:
+            return self.cfg.default_effort or None
+        return None
+
+    def effort_display(self) -> str:
+        eff = self.effective_effort()
+        if eff:
+            return eff
+        mid = self.effective_model() or self.mgr.cli_default_model
+        if not (mid and mid in self.mgr.effort_caps):
+            return "none"
+        return "CLI default"
+
+    def available_efforts(self) -> list[str]:
+        return self.mgr.effort_levels(self.effective_model())
 
     def model_display(self) -> str:
         eff = self.effective_model()
@@ -596,7 +611,7 @@ class Topic:
         lines = [
             f"📌 <b>Status</b> · {self.state_label()}",
             f"💬 {esc(self.location_label())} · 📁 {files} files{pending_txt}",
-            f"🤖 <b>{esc(self.model_display())}</b> · 🎚 effort: <b>{esc(self.effective_effort() or 'CLI default')}</b>",
+            f"🤖 <b>{esc(self.model_display())}</b> · 🎚 effort: <b>{esc(self.effort_display())}</b>",
         ]
         return "\n".join(lines)
 
@@ -651,11 +666,25 @@ class TopicManager:
         self.db = db
         self.ui = ui
         self.catalog: list[ModelEntry] = load_catalog(cfg)
+        caps, cli_default = load_effort_info(cfg)
+        self.cli_default_model: str | None = cli_default
+        self.effort_caps: dict[str, tuple[str, ...]] = dict(caps)
+        for e in self.catalog:
+            if e.efforts:
+                self.effort_caps[e.id] = e.efforts
         self._topics: dict[tuple[int, int], Topic] = {}
         Path(cfg.workspace_root).mkdir(parents=True, exist_ok=True)  # type: ignore[arg-type]
 
     def model_label(self, model_id: str | None) -> str:
         return model_label(self.catalog, model_id)
+
+    def effort_levels(self, model_id: str | None) -> list[str]:
+        mid = model_id or self.cli_default_model
+        caps = self.effort_caps.get(mid) if mid else None
+        if caps:
+            return list(caps)
+        # No effort levels known for this model (thinking disabled / unknown model)
+        return ["none"]
 
     def get(self, chat_id: int, thread_id: int) -> Topic | None:
         return self._topics.get((chat_id, thread_id))

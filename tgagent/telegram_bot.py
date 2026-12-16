@@ -38,8 +38,6 @@ from .ui import Messenger, esc, strip_html
 
 logger = logging.getLogger(__name__)
 
-EFFORT_LEVELS = ["auto", "none", "low", "medium", "high", "xhigh", "max", "ultracode"]
-
 HELP_TEXT = (
     "<b>tgagent</b> — Qoder CLI over Telegram\n"
     "Each forum topic (or this DM) is its own workspace folder + session.\n\n"
@@ -53,14 +51,14 @@ HELP_TEXT = (
     "• 📊 Status — session status\n"
     "• 🆕 New Session — start a new session / clear conversation (files kept)\n"
     "• 🗑 New Session + Clear Old Data — start a new session + delete workspace files\n\n"
-    "Commands: /menu — open the control panel · /stop — stop the running turn.\n"
+    "Commands: /menu — open the control panel.\n"
+    "Use the ⏹ Stop button on the live message to stop a running turn.\n"
     "The panel updates in place; Close removes it. "
     "Working/tool status messages disappear automatically after a few seconds."
 )
 
 COMMANDS = [
     BotCommand("menu", "Open control panel"),
-    BotCommand("stop", "Stop the current turn"),
 ]
 
 
@@ -298,7 +296,6 @@ class BotRuntime:
             self.tokens[tok] = entry.id
             self._tok_by_id[entry.id] = tok
         self.confirms: dict[str, _Confirm] = {}
-        self._bg_tasks: set[asyncio.Task] = set()
 
     # -- helpers -----------------------------------------------------------
 
@@ -317,27 +314,6 @@ class BotRuntime:
             logger.debug("reply failed", exc_info=True)
             return None
 
-    def _delete_later(self, chat_id: int, message_id: int) -> None:
-        ttl = self.cfg.ephemeral_ttl_s
-        if ttl <= 0:
-            return
-
-        async def _later() -> None:
-            try:
-                await asyncio.sleep(ttl)
-                await self.ui.delete_message(chat_id, message_id)
-            except Exception:
-                pass
-
-        task = asyncio.create_task(_later())
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
-
-    async def _reply_ephemeral(self, topic: Topic, html: str) -> None:
-        mid = await self._reply(topic, html)
-        if mid:
-            self._delete_later(topic.chat_id, mid)
-
     # -- control panel views -------------------------------------------------
 
     def _view_main(self, topic: Topic) -> tuple[str, InlineKeyboardMarkup]:
@@ -347,7 +323,7 @@ class BotRuntime:
         text = (
             "⚙️ <b>Control Panel</b>\n"
             f"{topic.state_label()} · 🤖 <b>{esc(topic.model_display())}</b> · "
-            f"🎚 <b>{esc(topic.effective_effort() or 'CLI default')}</b>\n"
+            f"🎚 <b>{esc(topic.effort_display())}</b>\n"
             f"📁 {files} files{pend_txt}"
         )
         kb = _kb([
@@ -381,14 +357,28 @@ class BotRuntime:
 
     def _view_effort(self, topic: Topic) -> tuple[str, InlineKeyboardMarkup]:
         header = "⚙️ <b>Control Panel</b> › 🎚 <b>Effort</b>"
+        levels = topic.available_efforts()
         current = topic.effective_effort()
+        no_effort = levels == ["none"]
         buttons: list[tuple[str, str]] = []
-        for lvl in EFFORT_LEVELS:
-            label = ("✓ " if current == lvl else "") + lvl
-            buttons.append((label, f"e:{lvl}"))
+        for lvl in levels:
+            if no_effort:
+                mark = current in (None, "none")
+            else:
+                mark = current == lvl
+            buttons.append((("✓ " if mark else "") + lvl, f"e:{lvl}"))
         rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
         rows.append(_BACK_CLOSE)
-        return f"{header}\ncurrent: <b>{esc(current or 'CLI default')}</b>", _kb(rows)
+        lines = [
+            header,
+            f"model: <b>{esc(topic.model_display())}</b>",
+            f"current: <b>{esc(current or ('none' if no_effort else 'CLI default'))}</b>",
+        ]
+        if no_effort:
+            lines.append("ℹ️ no effort levels for this model (thinking not enabled) — only <b>none</b>")
+        elif current and current not in levels:
+            lines.append("⚠️ current effort is not in this model's supported levels")
+        return "\n".join(lines), _kb(rows)
 
     def _view_files(self, topic: Topic) -> tuple[str, InlineKeyboardMarkup]:
         header = "⚙️ <b>Control Panel</b> › 📁 <b>Files</b>"
@@ -527,19 +517,15 @@ class BotRuntime:
             if self.bot_username and target.lower() != self.bot_username.lower():
                 return
         cmd = cmd.lower()
-        # Best-effort: remove the command message to keep the chat clean.
-        try:
-            await self.ui.delete_message(topic.chat_id, msg.message_id)
-        except Exception:
-            pass
         if cmd in ("menu", "start"):
+            # Best-effort: remove the command message to keep the chat clean.
+            try:
+                await self.ui.delete_message(topic.chat_id, msg.message_id)
+            except Exception:
+                pass
             await self._open_panel(topic)
-        elif cmd == "stop":
-            ok = await topic.stop_active()
-            if not ok:
-                await self._reply_ephemeral(topic, "Nothing is running.")
         else:
-            await self._reply_ephemeral(topic, "Use /menu to open the control panel.")
+            await self._reply(topic, "Use /menu to open the control panel.")
 
     # -- callbacks ---------------------------------------------------------------
 
@@ -612,8 +598,8 @@ class BotRuntime:
                 await self.ui.answer_callback(q.id, f"Model: {label}")
             elif data.startswith("e:"):
                 val = data[2:]
-                if val not in EFFORT_LEVELS:
-                    await self.ui.answer_callback(q.id, "Unknown effort")
+                if val not in topic.available_efforts():
+                    await self.ui.answer_callback(q.id, "Not supported by the current model")
                     return
                 await topic.set_effort(val)
                 await self._show_view(topic, mid, self._view_main(topic))

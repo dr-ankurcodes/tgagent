@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import time
 import unittest
@@ -82,15 +83,49 @@ class TestTopic(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.topic.session_id[:8], card)
         self.assertIn("Status", card)
 
+    async def test_effort_levels_per_model(self):
+        qh = self.cfg.qoder_home
+        qh.mkdir(parents=True, exist_ok=True)
+        (qh / "settings.json").write_text(json.dumps({
+            "model": {"name": "pidA/mA"},
+            "providers": {
+                "pidA": {"models": [{
+                    "model": "mA", "displayName": "Model A",
+                    "capabilities": {"thinking": {"supportedEffortLevels": ["low", "high", "max"]}},
+                }]},
+                "pidB": {"models": [{
+                    "model": "mB", "displayName": "Model B",
+                    "capabilities": {"thinking": {"supportedEffortLevels": ["max"]}},
+                }]},
+                "pidC": {"models": [{"model": "mC", "displayName": "Model C"}]},
+            },
+        }))
+        mgr = TopicManager(self.cfg, self.db, FakeMessenger())
+        t = mgr.get_or_create(chat_id=200, thread_id=0, is_dm=True)
+        # no explicit model -> CLI settings default model (pidA/mA) capabilities
+        self.assertEqual(t.available_efforts(), ["low", "high", "max"])
+        self.assertEqual(t.effective_effort(), "max")
+        await t.set_model("pidB/mB")
+        self.assertEqual(t.available_efforts(), ["max"])
+        self.assertEqual(t.effective_effort(), "max")
+        await t.set_model("pidC/mC")  # model without thinking capabilities
+        self.assertEqual(t.available_efforts(), ["none"])
+        self.assertIsNone(t.effective_effort())
+        self.assertEqual(t.effort_display(), "none")
+        await t.set_model("unknown/x")
+        self.assertEqual(t.available_efforts(), ["none"])
+        self.assertEqual(t.effort_display(), "none")
+
     async def test_config_default_model_and_override(self):
         self.cfg.default_model = "auto"
         try:
             self.assertEqual(self.topic.effective_model(), "auto")
-            self.assertEqual(self.topic.effective_effort(), "max")
+            # unknown model (no capabilities) -> no default effort flag
+            self.assertIsNone(self.topic.effective_effort())
             self.topic.enqueue_text("hi")
             self.assertTrue(await wait_until(lambda: len(FakeTurnRunner.runs) == 1))
             self.assertEqual(FakeTurnRunner.runs[0].kw["model"], "auto")
-            self.assertEqual(FakeTurnRunner.runs[0].kw["effort"], "max")
+            self.assertIsNone(FakeTurnRunner.runs[0].kw["effort"])
 
             await self.topic.set_model("qoder-custom-x/m")
             await self.topic.set_effort("low")

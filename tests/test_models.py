@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from tgagent.config import Config
-from tgagent.models import load_catalog, model_label
+from tgagent.models import load_catalog, load_effort_info, model_label
 
 
 class TestModels(unittest.TestCase):
@@ -57,6 +57,34 @@ class TestModels(unittest.TestCase):
             cat2 = load_catalog(self._cfg(td, default_model="auto"))
             self.assertEqual(cat2[-1].id, "auto")
             self.assertEqual(cat2[-1].label, "auto")
+
+    def test_efforts_from_capabilities(self):
+        with tempfile.TemporaryDirectory() as td:
+            qh = Path(td) / "qoder"
+            qh.mkdir()
+            (qh / "settings.json").write_text(json.dumps({
+                "model": {"name": "pidA/mA"},
+                "providers": {
+                    "pidA": {"models": [{
+                        "model": "mA", "displayName": "Model A",
+                        "capabilities": {"thinking": {"supportedEffortLevels": ["low", "high", "max"]}},
+                    }]},
+                    "pidB": {"models": [{"model": "mB", "displayName": "Model B"}]},
+                },
+            }))
+            cfg = self._cfg(td)
+            cat = load_catalog(cfg)
+            by_id = {e.id: e for e in cat}
+            self.assertEqual(by_id["pidA/mA"].efforts, ("low", "high", "max"))
+            self.assertIsNone(by_id["pidB/mB"].efforts)
+
+            # explicit override still picks up capabilities by id
+            cat2 = load_catalog(self._cfg(td, models=["pidA/mA"]))
+            self.assertEqual(cat2[0].efforts, ("low", "high", "max"))
+
+            caps, default = load_effort_info(cfg)
+            self.assertEqual(caps.get("pidA/mA"), ("low", "high", "max"))
+            self.assertEqual(default, "pidA/mA")
 
     def test_missing_settings(self):
         with tempfile.TemporaryDirectory() as td:
