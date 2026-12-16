@@ -160,8 +160,8 @@ class TurnRenderer:
         self.live_limit = live_limit
         self.ephemeral_ttl_s = ephemeral_ttl_s
         self._cleanup_tasks: list[asyncio.Task] = []
-        self.live = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.0)
-        self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.2)
+        self.live = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.2)
+        self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.5)
         self.thinking_buf = ""
         self.answer_buf = ""
         self.tools: dict[str, dict[str, Any]] = {}

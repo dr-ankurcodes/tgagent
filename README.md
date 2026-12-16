@@ -13,7 +13,7 @@ Runs on Android/Termux (or any Linux with Python 3.10+ and `qodercli`).
 - Python >= 3.10 and `python-telegram-bot` (`requirements.txt`).
 - A Telegram bot (BotFather) added to a **forum supergroup** as an admin with
   *Manage topics* and *Pin messages* (*Delete messages* is optional — used
-  only to clean up `/menu` command messages). Keep privacy mode enabled; admin
+  to clean up `/menu`/`/start` command messages). Keep privacy mode enabled; admin
   bots receive all messages.
 - Optional: local Bot API server (`telegram-bot-api` package in Termux) for
   files up to 2 GB — see below.
@@ -43,7 +43,9 @@ Runtime state lives in `~/.tgagent` (see [Config reference](#config-reference));
    *Manage topics* + *Pin messages*.
 3. Put your numeric Telegram user id(s) in `allowed_user_ids` — everyone else
    is ignored (DMs too).
-4. A topic becomes a workspace folder + session (in DM, the chat itself is the session).
+4. A topic becomes a workspace folder + session; the bot immediately posts the
+   pinned Status card (in groups/topics it carries a single inline ☰ Menu
+   button). In DM, the chat itself is the session.
 
 ## Control Panel & commands
 
@@ -61,14 +63,16 @@ Sending a normal message or file to the agent also closes the panel.
 | 🗑 New Session + Clear Old Data | Start a new session and delete workspace files (inline confirmation, 60 s, issuer only) |
 | ℹ️ Help | Usage help |
 
-Slash commands: `/menu` opens the panel (`/start` is an alias); any other slash
-command gets the reply “Use /menu to open the control panel.”. The `/menu`
-command message is deleted best-effort. Stop a running turn with the **⏹ Stop**
-button on its live message.
+Slash commands: `/menu` opens the panel; `/start` just refreshes & pins the
+Status card; any other slash command gets the reply “Use /menu to open the
+control panel.”. In groups/topics the pinned Status card carries a single inline
+**☰ Menu** button that opens the panel. The `/menu`/`/start` command messages
+are deleted best-effort. Stop a running turn with the **⏹ Stop** button on its
+live message.
 
 A pinned **📌 Status** block (`📌 Status · 🟢 idle` / `💭 thinking…`, location,
-files, model, effort) is created on first use and updated in place — no buttons
-or raw ids.
+files, model, effort) is created when a topic is created (or on first use in a
+DM) and updated in place — in groups/topics its only button is ☰ Menu; no raw ids.
 
 ## Behavior notes
 
@@ -117,7 +121,7 @@ Telegram chat history is not modified. Neither action can be undone.
 
 - `config.json` — bot token, allowed user ids, settings
 - `state.db` — topic/DM → workspace, session id, model, effort, message ids, pending uploads
-- `tgagent.log` — rotating log
+- `tgagent.log` — rotating log (server-side warnings such as Telegram flood waits are written here)
 - `workspaces/` — per-topic/DM folders with `uploads/`, `outbox/`, generated files
 
 Never commit `~/.tgagent` (contains your bot token).

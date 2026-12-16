@@ -15,16 +15,18 @@ class FakeMessenger:
         self.documents: list[dict[str, Any]] = []
         self.actions: list[tuple[int, int, str]] = []
         self.pinned: list[tuple[int, int]] = []
+        self.unpinned: list[tuple[int, int]] = []
         self.callbacks: list[tuple[str, str | None, bool]] = []
         self.file_sources: dict[str, bytes | Exception] = {}
         self.saved_files: list[tuple[str, str]] = []
 
     async def send_text(self, chat_id: int, thread_id: int, text: str, *, parse_mode: str | None = "HTML",
-                        reply_markup: Any = None) -> int:
+                        reply_markup: Any = None, silent: bool = False) -> int:
         mid = next(self._ids)
         self.messages[mid] = {
             "id": mid, "chat_id": chat_id, "thread_id": thread_id, "text": text,
             "parse_mode": parse_mode, "markup": reply_markup, "deleted": False, "edits": [],
+            "silent": silent,
         }
         return mid
 
@@ -57,6 +59,9 @@ class FakeMessenger:
 
     async def pin_message(self, chat_id: int, message_id: int) -> None:
         self.pinned.append((chat_id, message_id))
+
+    async def unpin_message(self, chat_id: int, message_id: int) -> None:
+        self.unpinned.append((chat_id, message_id))
 
     async def answer_callback(self, callback_id: str, text: str | None = None, show_alert: bool = False) -> None:
         self.callbacks.append((callback_id, text, show_alert))

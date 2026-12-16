@@ -83,6 +83,56 @@ class TestTopic(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.topic.session_id[:8], card)
         self.assertIn("Status", card)
 
+    async def test_refresh_card_transient_and_recreate(self):
+        t = self.mgr.get_or_create(chat_id=-100999, thread_id=3, is_dm=False, topic_name="Card Topic")
+        await t.ensure_card()
+        old_id = t.card_message_id
+        pins_before = len(self.ui.pinned)
+
+        # transient edit failure: keep the existing card, no new message/pin
+        orig_edit = self.ui.edit_text
+
+        async def boom(*a, **kw):
+            raise RuntimeError("flood wait")
+
+        self.ui.edit_text = boom
+        try:
+            await t.refresh_card()
+        finally:
+            self.ui.edit_text = orig_edit
+        self.assertEqual(t.card_message_id, old_id)
+        self.assertEqual(len(self.ui.pinned), pins_before)
+
+        # message gone: recreate, unpin old, pin new
+        self.ui.messages.pop(old_id)
+        await t.refresh_card()
+        self.assertIsNotNone(t.card_message_id)
+        self.assertNotEqual(t.card_message_id, old_id)
+        self.assertIn((t.chat_id, old_id), self.ui.unpinned)
+        self.assertIn((t.chat_id, t.card_message_id), self.ui.pinned)
+
+    async def test_menu_button_on_card_for_groups(self):
+        from telegram import InlineKeyboardMarkup
+        t = self.mgr.get_or_create(chat_id=-100123, thread_id=5, is_dm=False, topic_name="KB Topic")
+        await t.ensure_card()
+        self.assertIsNotNone(t.card_message_id)
+        card = self.ui.messages[t.card_message_id]
+        self.assertIsInstance(card["markup"], InlineKeyboardMarkup)
+        btn = card["markup"].inline_keyboard[0][0]
+        self.assertEqual(btn.text, "☰ Menu")
+        self.assertEqual(btn.callback_data, "menu:open")
+        self.assertEqual(len(self.ui.visible()), 1)  # card only, no extra messages
+
+        # editing keeps the button
+        await t.refresh_card()
+        card = self.ui.messages[t.card_message_id]
+        self.assertIsInstance(card["markup"], InlineKeyboardMarkup)
+
+        # DM card has no menu button
+        dm = self.mgr.get_or_create(chat_id=555, thread_id=0, is_dm=True)
+        await dm.ensure_card()
+        self.assertIsNone(self.ui.messages[dm.card_message_id]["markup"])
+
     async def test_effort_levels_per_model(self):
         qh = self.cfg.qoder_home
         qh.mkdir(parents=True, exist_ok=True)

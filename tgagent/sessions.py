@@ -14,7 +14,7 @@ from .config import Config
 from .db import Database, PendingFileRow, TopicRow
 from .models import ModelEntry, load_catalog, load_effort_info, model_label
 from .runner import MAX_PROMPT_BYTES, TurnRunner
-from .ui import Messenger, esc
+from .ui import Messenger, esc, kb_card_menu
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,7 @@ class Topic:
         self.topic_name = row.topic_name
         self.card_message_id = row.card_message_id
         self.panel_message_id = row.panel_message_id
+        self.menu_kb_set = bool(row.menu_kb_set)
         self.last_model_label = row.last_model_label
 
     def _reload(self) -> None:
@@ -622,25 +623,42 @@ class Topic:
 
     async def refresh_card(self) -> None:
         text = self.card_text()
+        card_markup = kb_card_menu() if self.chat_id < 0 else None
+        old_id: int | None = None
         if self.card_message_id is not None:
             try:
                 await self.ui.edit_text(
-                    self.chat_id, self.card_message_id, text, parse_mode="HTML", reply_markup=None,
+                    self.chat_id, self.card_message_id, text, parse_mode="HTML", reply_markup=card_markup,
                 )
                 return
-            except Exception:
-                logger.debug("card edit failed; recreating", exc_info=True)
+            except Exception as e:
+                err = str(e).lower()
+                missing = any(k in err for k in (
+                    "not found", "message_id_invalid", "message to edit not found",
+                    "message can't be edited", "message cannot be edited",
+                ))
+                if not missing:
+                    # Transient error (flood/network/etc.): keep the existing card, don't re-pin.
+                    logger.warning("card edit failed (%s); keeping existing card", e)
+                    return
+                logger.warning("card message %s is gone (%s); recreating", self.card_message_id, e)
+                old_id = self.card_message_id
                 self.card_message_id = None
                 self.db.update_topic(self.chat_id, self.thread_id, card_message_id=None)
         try:
             msg_id = await self.ui.send_text(
-                self.chat_id, self.thread_id, text, parse_mode="HTML", reply_markup=None,
+                self.chat_id, self.thread_id, text, parse_mode="HTML", reply_markup=card_markup,
             )
         except Exception:
             logger.debug("card send failed", exc_info=True)
             return
         self.card_message_id = msg_id
         self.db.update_topic(self.chat_id, self.thread_id, card_message_id=msg_id)
+        if old_id is not None:
+            try:
+                await self.ui.unpin_message(self.chat_id, old_id)
+            except Exception:
+                pass
         try:
             await self.ui.pin_message(self.chat_id, msg_id)
         except Exception:

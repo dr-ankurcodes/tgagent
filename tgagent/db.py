@@ -18,6 +18,7 @@ class TopicRow:
     topic_name: str | None
     card_message_id: int | None
     panel_message_id: int | None
+    menu_kb_set: int
     last_model_label: str | None
     created_at: float
     updated_at: float
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS topics (
     topic_name TEXT,
     card_message_id INTEGER,
     panel_message_id INTEGER,
+    menu_kb_set INTEGER NOT NULL DEFAULT 0,
     last_model_label TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
@@ -80,6 +82,8 @@ class Database:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(topics)")}
         if "panel_message_id" not in cols:
             self.conn.execute("ALTER TABLE topics ADD COLUMN panel_message_id INTEGER")
+        if "menu_kb_set" not in cols:
+            self.conn.execute("ALTER TABLE topics ADD COLUMN menu_kb_set INTEGER NOT NULL DEFAULT 0")
         self.conn.commit()
 
     def close(self) -> None:
@@ -124,7 +128,7 @@ class Database:
             return
         allowed = {
             "workspace", "session_id", "session_started", "model", "effort",
-            "topic_name", "card_message_id", "panel_message_id", "last_model_label",
+            "topic_name", "card_message_id", "panel_message_id", "menu_kb_set", "last_model_label",
         }
         bad = set(fields) - allowed
         if bad:

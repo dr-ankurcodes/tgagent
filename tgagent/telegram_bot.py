@@ -51,7 +51,7 @@ HELP_TEXT = (
     "• 📊 Status — session status\n"
     "• 🆕 New Session — start a new session / clear conversation (files kept)\n"
     "• 🗑 New Session + Clear Old Data — start a new session + delete workspace files\n\n"
-    "Commands: /menu — open the control panel.\n"
+    "Commands: /menu — open the control panel (in groups/topics tap the ☰ Menu button on the Status card). /start — refresh & pin the Status card.\n"
     "Use the ⏹ Stop button on the live message to stop a running turn.\n"
     "The panel updates in place; Close removes it. "
     "Working/tool status messages disappear automatically after a few seconds."
@@ -73,13 +73,15 @@ class PTBMessenger:
         return thread_id if thread_id else None
 
     async def send_text(self, chat_id: int, thread_id: int, text: str, *, parse_mode: str | None = "HTML",
-                        reply_markup: Any = None) -> int:
+                        reply_markup: Any = None, silent: bool = False) -> int:
         kwargs: dict[str, Any] = {
             "chat_id": chat_id,
             "text": (text or "")[:4096],
             "parse_mode": parse_mode,
             "reply_markup": reply_markup,
         }
+        if silent:
+            kwargs["disable_notification"] = True
         th = self._th(thread_id)
         if th is not None:
             kwargs["message_thread_id"] = th
@@ -90,8 +92,10 @@ class PTBMessenger:
                 return msg.message_id
             except RetryAfter as e:
                 last_exc = e
+                wait = float(getattr(e, "retry_after", 1) or 1)
+                logger.warning("Telegram flood wait (send): retry_after=%.1fs", wait)
                 if attempt == 0:
-                    await asyncio.sleep(float(getattr(e, "retry_after", 1) or 1) + 0.05)
+                    await asyncio.sleep(wait + 0.05)
                     continue
                 raise
             except BadRequest as e:
@@ -122,8 +126,10 @@ class PTBMessenger:
                 await self.bot.edit_message_text(**kwargs)
                 return
             except RetryAfter as e:
+                wait = float(getattr(e, "retry_after", 1) or 1)
+                logger.warning("Telegram flood wait (edit): retry_after=%.1fs", wait)
                 if attempt == 0:
-                    await asyncio.sleep(float(getattr(e, "retry_after", 1) or 1) + 0.05)
+                    await asyncio.sleep(wait + 0.05)
                     continue
                 raise
             except BadRequest as e:
@@ -191,6 +197,12 @@ class PTBMessenger:
             await self.bot.pin_chat_message(chat_id=chat_id, message_id=message_id, disable_notification=True)
         except Exception:
             logger.debug("pin failed", exc_info=True)
+
+    async def unpin_message(self, chat_id: int, message_id: int) -> None:
+        try:
+            await self.bot.unpin_chat_message(chat_id=chat_id, message_id=message_id)
+        except Exception:
+            logger.debug("unpin failed", exc_info=True)
 
     async def answer_callback(self, callback_id: str, text: str | None = None, show_alert: bool = False) -> None:
         try:
@@ -476,7 +488,8 @@ class BotRuntime:
         # Service messages for forum topics
         ftc = getattr(msg, "forum_topic_created", None)
         if ftc is not None:
-            self.mgr.on_topic_created(chat.id, thread_id, getattr(ftc, "name", None))
+            t = self.mgr.on_topic_created(chat.id, thread_id, getattr(ftc, "name", None))
+            await t.ensure_card()
             return
         fte = getattr(msg, "forum_topic_edited", None)
         if fte is not None:
@@ -506,6 +519,16 @@ class BotRuntime:
         if text is not None and text.strip():
             topic.enqueue_text(text)
 
+    async def _show_status(self, topic: Topic) -> None:
+        """Ensure the Status card exists, is fresh, and is pinned (no extra text reply)."""
+        await topic.ensure_card()
+        if topic.card_message_id:
+            await topic.refresh_card()
+            try:
+                await self.ui.pin_message(topic.chat_id, topic.card_message_id)
+            except Exception:
+                pass
+
     # -- commands --------------------------------------------------------------
 
     async def _handle_command(self, topic: Topic, msg: Message, text: str) -> None:
@@ -523,7 +546,10 @@ class BotRuntime:
                 await self.ui.delete_message(topic.chat_id, msg.message_id)
             except Exception:
                 pass
-            await self._open_panel(topic)
+            if cmd == "start":
+                await self._show_status(topic)
+            else:
+                await self._open_panel(topic)
         else:
             await self._reply(topic, "Use /menu to open the control panel.")
 
@@ -551,6 +577,9 @@ class BotRuntime:
                 tid = data.split(":", 1)[1]
                 ok = await topic.stop_active(tid)
                 await self.ui.answer_callback(q.id, "Stopping…" if ok else "Already finished")
+            elif data == "menu:open":
+                await self.ui.answer_callback(q.id)
+                await self._open_panel(topic)
             elif data == "p:close":
                 await self.ui.answer_callback(q.id)
                 await self.ui.delete_message(chat_id, mid)

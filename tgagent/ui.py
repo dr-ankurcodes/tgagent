@@ -4,7 +4,7 @@ import html as _html
 import re
 from typing import Any, Protocol, runtime_checkable
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +149,11 @@ def split_markdown(md: str, max_html: int = 3800) -> list[str]:
 # Keyboards
 # ---------------------------------------------------------------------------
 
+def kb_card_menu() -> InlineKeyboardMarkup:
+    """Single inline "☰ Menu" button shown on the pinned Status card in groups/topics."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton("☰ Menu", callback_data="menu:open")]])
+
+
 def kb_stop(turn_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("⏹ Stop", callback_data=f"stop:{turn_id}")]])
 
@@ -160,7 +165,7 @@ def kb_stop(turn_id: str) -> InlineKeyboardMarkup:
 @runtime_checkable
 class Messenger(Protocol):
     async def send_text(self, chat_id: int, thread_id: int, text: str, *, parse_mode: str | None = "HTML",
-                        reply_markup: Any = None) -> int: ...
+                        reply_markup: Any = None, silent: bool = False) -> int: ...
 
     async def edit_text(self, chat_id: int, message_id: int, text: str, *, parse_mode: str | None = "HTML",
                         reply_markup: Any = None) -> None: ...
@@ -173,6 +178,8 @@ class Messenger(Protocol):
     async def send_action(self, chat_id: int, thread_id: int, action: str = "typing") -> None: ...
 
     async def pin_message(self, chat_id: int, message_id: int) -> None: ...
+
+    async def unpin_message(self, chat_id: int, message_id: int) -> None: ...
 
     async def answer_callback(self, callback_id: str, text: str | None = None, show_alert: bool = False) -> None: ...
 
