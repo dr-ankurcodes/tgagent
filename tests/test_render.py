@@ -29,7 +29,9 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         await r.on_tool_start("tool1", "Bash", {"command": "echo hi"})
         self.assertTrue(any("Bash" in t and "echo hi" in t for t in ui.visible_texts()))
         await r.on_tool_result("tool1", "hi", False)
+        await r.tools_block.flush()
         self.assertTrue(any("✅" in t for t in ui.visible_texts()))
+        self.assertEqual(sum("🔧 <b>Tools</b>" in t for t in ui.visible_texts()), 1)
 
         await r.finish(ok=True, stopped=False, error=None, result_text="Hello **world**",
                        duration_s=1.5, tool_count=1, num_turns=1)
@@ -78,6 +80,29 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(m["text"]), 4096)
         joined = "\n".join(m["text"] for m in ui.visible())
         self.assertIn("line 299", joined)
+
+    async def test_tools_single_block(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tid6", ephemeral_ttl_s=0)
+        await r.start()
+        await r.on_tool_start("a", "Bash", {"command": "echo one"})
+        await r.on_tool_start("b", "Write", {"file_path": "/tmp/x.txt"})
+        await r.tools_block.flush()
+        tools_msgs = [m for m in ui.visible() if "🔧 <b>Tools</b>" in m["text"]]
+        self.assertEqual(len(tools_msgs), 1)
+        txt = tools_msgs[0]["text"]
+        self.assertIn("echo one", txt)
+        self.assertIn("/tmp/x.txt", txt)
+        self.assertIn("Tools</b> · 2", txt)
+        await r.on_tool_result("a", "one", False)
+        await r.on_tool_result("b", "oops", True)
+        await r.tools_block.flush()
+        tools_msgs = [m for m in ui.visible() if "🔧 <b>Tools</b>" in m["text"]]
+        self.assertEqual(len(tools_msgs), 1)
+        self.assertIn("✅", tools_msgs[0]["text"])
+        self.assertIn("❌", tools_msgs[0]["text"])
+        await r.finish(ok=True, stopped=False, error=None, result_text="done",
+                       duration_s=0.2, tool_count=2, num_turns=1)
 
     async def test_ttl_autodelete_live_and_tools(self):
         ui = FakeMessenger()

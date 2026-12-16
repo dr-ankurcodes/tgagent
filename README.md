@@ -89,10 +89,12 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   (expandable blockquote) once real thinking arrives. The timer stops when the
   result arrives. Success → `✅ Done · 12.4s · 2 tools` (thinking tail kept),
   deleted after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
-- **Tool cards** (`🔧 Write …` → `✅/❌` with duration & output preview) delete
-  after `ephemeral_ttl_s`; **answer** streams live into a message (long answers
-  split into multiple messages); **errors** are a separate persistent UI-only
-  message.
+- **Tools block**: one message per turn (`🔧 Tools · N`) updated live as tools
+  start (⏳) and finish (✅/❌ with duration & short output preview); deleted
+  after `ephemeral_ttl_s` at turn end. **Answer** text from all assistant steps
+  streams into the same message (blank-line separated; split into extra
+  messages only at the end if too long); **errors** are a separate persistent
+  UI-only message.
 - **Agent → you files**: the agent is told to put deliverable files directly in
   `outbox/`; after a successful turn the bot sends each as a document and moves
   it to `outbox/.sent/<timestamp>/`.

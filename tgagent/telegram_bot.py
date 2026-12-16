@@ -158,29 +158,35 @@ class PTBMessenger:
     async def send_document(self, chat_id: int, thread_id: int, path: str, *, caption: str | None = None,
                             parse_mode: str | None = "HTML", reply_markup: Any = None) -> int:
         p = Path(path)
-        kwargs: dict[str, Any] = {
-            "chat_id": chat_id,
-            "document": InputFile(str(p), filename=p.name),
-            "caption": (caption or "")[:1024] or None,
-            "parse_mode": parse_mode,
-            "reply_markup": reply_markup,
-        }
-        th = self._th(thread_id)
-        if th is not None:
-            kwargs["message_thread_id"] = th
+        fh = open(p, "rb")
         try:
-            msg = await self.bot.send_document(**kwargs)
-        except BadRequest as e:
-            if parse_mode and kwargs.get("caption"):
-                try:
-                    kwargs["caption"] = strip_html(caption or "")[:1024]
-                    kwargs["parse_mode"] = None
-                    msg = await self.bot.send_document(**kwargs)
-                except Exception:
-                    raise e
-            else:
-                raise
-        return msg.message_id
+            kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "document": InputFile(fh, filename=p.name),
+                "caption": (caption or "")[:1024] or None,
+                "parse_mode": parse_mode,
+                "reply_markup": reply_markup,
+            }
+            th = self._th(thread_id)
+            if th is not None:
+                kwargs["message_thread_id"] = th
+            try:
+                msg = await self.bot.send_document(**kwargs)
+            except BadRequest as e:
+                if parse_mode and kwargs.get("caption"):
+                    try:
+                        fh.seek(0)
+                        kwargs["document"] = InputFile(fh, filename=p.name)
+                        kwargs["caption"] = strip_html(caption or "")[:1024]
+                        kwargs["parse_mode"] = None
+                        msg = await self.bot.send_document(**kwargs)
+                    except Exception:
+                        raise e
+                else:
+                    raise
+            return msg.message_id
+        finally:
+            fh.close()
 
     async def send_action(self, chat_id: int, thread_id: int, action: str = "typing") -> None:
         try:

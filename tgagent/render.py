@@ -164,7 +164,9 @@ class TurnRenderer:
         self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.5)
         self.thinking_buf = ""
         self.answer_buf = ""
-        self.tools: dict[str, dict[str, Any]] = {}
+        self.tools_block = ThrottledMessage(ui, chat_id, thread_id, min_interval=0.8)
+        self.tool_entries: list[dict[str, Any]] = []
+        self._tool_map: dict[str, dict[str, Any]] = {}
         self.tool_count = 0
         self.phase = ""
         self.t0 = time.monotonic()
@@ -174,7 +176,7 @@ class TurnRenderer:
     # -- lifecycle -------------------------------------------------------
 
     async def start(self) -> None:
-        for ed in (self.live, self.answer):
+        for ed in (self.live, self.answer, self.tools_block):
             ed.start()
         try:
             await self.ui.send_action(self.chat_id, self.thread_id, "typing")
@@ -254,43 +256,52 @@ class TurnRenderer:
             preview = preview[: self.live_limit] + "…"
         await self.answer.update(md_to_html(preview))
 
+    def _tools_html(self) -> str:
+        total = len(self.tool_entries)
+        lines = [f"🔧 <b>Tools</b> · {total}"]
+        shown = self.tool_entries[-8:]
+        hidden = total - len(shown)
+        if hidden > 0:
+            lines.append(f"<i>… {hidden} earlier tool{'s' if hidden != 1 else ''}</i>")
+        icons = {"run": "⏳", "ok": "✅", "err": "❌", "stop": "⏹"}
+        for e in shown:
+            icon = icons.get(e["status"], "⏳")
+            line = f"{icon} <b>{esc(e['name'])}</b>"
+            if e["status"] != "run" and e["dur"]:
+                line += f" · {e['dur']:.1f}s"
+            brief = " ".join((e.get("brief") or "").split())[:80]
+            if brief:
+                line += f" — <code>{esc(brief)}</code>"
+            pv = " ".join((e.get("preview") or "").split())[:100]
+            if pv and e["status"] != "run":
+                line += f"\n   <code>{esc(pv)}</code>"
+            lines.append(line)
+        return "\n".join(lines)
+
     async def on_tool_start(self, tool_use_id: str, name: str, input_obj: Any) -> None:
         if self._finished:
             return
         self.tool_count += 1
         self.phase = f"🔧 {name}"
+        entry: dict[str, Any] = {
+            "name": name, "brief": _tool_brief(name, input_obj),
+            "t0": time.monotonic(), "status": "run", "dur": 0.0, "preview": "",
+        }
+        self.tool_entries.append(entry)
+        self._tool_map[tool_use_id] = entry
+        await self.tools_block.update(self._tools_html())
         await self.live.update(self._live_html())
-        brief = _tool_brief(name, input_obj)
-        text = f"🔧 <b>{esc(name)}</b>\n<blockquote expandable><code>{esc(brief)}</code></blockquote>"
-        msg_id: int | None = None
-        try:
-            msg_id = await self.ui.send_text(self.chat_id, self.thread_id, text, parse_mode="HTML")
-        except Exception:
-            logger.debug("tool message send failed", exc_info=True)
-        self.tools[tool_use_id] = {"msg_id": msg_id, "name": name, "t0": time.monotonic()}
 
     async def on_tool_result(self, tool_use_id: str, preview: str, is_error: bool) -> None:
         if self._finished:
             return
-        t = self.tools.get(tool_use_id)
-        if not t:
+        e = self._tool_map.get(tool_use_id)
+        if not e:
             return
-        dur = time.monotonic() - t["t0"]
-        icon = "❌" if is_error else "✅"
-        text = f"{icon} <b>{esc(t['name'])}</b> · {dur:.1f}s"
-        pv = (preview or "").strip()
-        if pv:
-            if len(pv) > 350:
-                pv = pv[:350] + "…"
-            text += f"\n<blockquote expandable><code>{esc(pv)}</code></blockquote>"
-        if t.get("msg_id") is not None:
-            try:
-                await self.ui.edit_text(self.chat_id, t["msg_id"], text, parse_mode="HTML")
-            except Exception:
-                logger.debug("tool message edit failed", exc_info=True)
-            if not t.get("scheduled"):
-                t["scheduled"] = True
-                self._schedule_delete(t["msg_id"])
+        e["status"] = "err" if is_error else "ok"
+        e["dur"] = time.monotonic() - e["t0"]
+        e["preview"] = preview or ""
+        await self.tools_block.update(self._tools_html())
         self.phase = ""
         await self.live.update(self._live_html())
 
@@ -342,11 +353,15 @@ class TurnRenderer:
         if ok:
             # Keep Stopped/Failed blocks; only successful Done blocks self-erase.
             self._schedule_delete(self.live.msg_id)
-        for t in self.tools.values():
-            mid = t.get("msg_id")
-            if mid is not None and not t.get("scheduled"):
-                t["scheduled"] = True
-                self._schedule_delete(mid)
+        for e in self.tool_entries:
+            if e["status"] == "run":
+                e["status"] = "stop"
+                e["preview"] = ""
+        if self.tool_entries:
+            await self.tools_block.close(final_text=self._tools_html(), final_markup=None)
+            self._schedule_delete(self.tools_block.msg_id)
+        else:
+            await self.tools_block.close()
 
         if not ok and not stopped and error:
             err = error.strip()
