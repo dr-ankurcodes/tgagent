@@ -49,6 +49,29 @@ class TestRunnerArgs(unittest.TestCase):
         args = make_runner(cfg=cfg).build_args()
         self.assertNotIn("--append-system-prompt", args)
 
+    def test_system_prompt_local_bot_api(self):
+        cfg = Config(bot_token="t", allowed_user_ids={1}, base_url="http://127.0.0.1:8081/bot")
+        args = make_runner(cfg=cfg).build_args()
+        prompt = args[args.index("--append-system-prompt") + 1]
+        self.assertIn("outbox/", prompt)
+        self.assertIn("local Telegram Bot API server", prompt)
+        self.assertIn("do NOT apply", prompt)
+        self.assertIn("1900 MB", prompt)
+        self.assertIn("never assume", prompt.lower())
+
+    def test_system_prompt_cloud_limits(self):
+        cfg = Config(bot_token="t", allowed_user_ids={1})
+        args = make_runner(cfg=cfg).build_args()
+        prompt = args[args.index("--append-system-prompt") + 1]
+        self.assertIn("public Telegram Bot API", prompt)
+        self.assertIn("45 MB", prompt)
+
+    def test_system_prompt_respects_max_upload_mb(self):
+        cfg = Config(bot_token="t", allowed_user_ids={1}, max_upload_mb=10)
+        args = make_runner(cfg=cfg).build_args()
+        prompt = args[args.index("--append-system-prompt") + 1]
+        self.assertIn("10 MB", prompt)
+
 
 class TestHelpers(unittest.TestCase):
     def test_extract_error_text(self):

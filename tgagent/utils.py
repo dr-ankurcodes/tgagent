@@ -7,10 +7,6 @@ import time
 from pathlib import Path
 
 
-def now_ts() -> float:
-    return time.time()
-
-
 def human_size(n: int | float | None) -> str:
     if n is None:
         return "?"

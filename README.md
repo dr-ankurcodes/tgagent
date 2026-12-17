@@ -91,13 +91,18 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   deleted after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
 - **Tools block**: one message per turn (`🔧 Tools · N`) updated live as tools
   start (⏳) and finish (✅/❌ with duration & short output preview); deleted
-  after `ephemeral_ttl_s` at turn end. **Answer** text from all assistant steps
+  after `ephemeral_ttl_s` at turn end. Message order is fixed within a turn:
+  live thinking block, then tools block, then streaming answer below it.
+  **Answer** text from all assistant steps
   streams into the same message (blank-line separated; split into extra
   messages only at the end if too long); **errors** are a separate persistent
   UI-only message.
 - **Agent → you files**: the agent is told to put deliverable files directly in
   `outbox/`; after a successful turn the bot sends each as a document and moves
-  it to `outbox/.sent/<timestamp>/`.
+  it to `outbox/.sent/<timestamp>/`. The agent's system prompt also states the
+  current Bot API backend and effective limits from config (local server
+  1900 MB vs cloud 45 MB, plus incoming limits) so it does not assume Telegram's
+  50 MB cloud cap or pre-shrink/split large deliverables on its own.
 - **Per-session model/effort** is stored in SQLite and passed each spawn
   (`-m <modelID>`, `--reasoning-effort <level>`); topics never affect each other.
   New topics/DMs use `default_model` / `default_effort` (`default_effort` only

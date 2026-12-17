@@ -162,6 +162,12 @@ class TestTopic(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t.available_efforts(), ["none"])
         self.assertIsNone(t.effective_effort())
         self.assertEqual(t.effort_display(), "none")
+        # choosing the synthetic "none" level must not store/pass --reasoning-effort none
+        await t.set_effort("none")
+        self.assertIsNone(t.effort)
+        self.assertIsNone(t.effective_effort())
+        t.effort = "none"  # legacy value from an older DB
+        self.assertIsNone(t.effective_effort())
         await t.set_model("unknown/x")
         self.assertEqual(t.available_efforts(), ["none"])
         self.assertEqual(t.effort_display(), "none")

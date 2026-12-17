@@ -245,9 +245,16 @@ class TurnRenderer:
         self.thinking_buf += delta
         await self.live.update(self._live_html())
 
+    async def _ensure_tools_block(self) -> None:
+        # Send the tools card before the answer message so the layout stays
+        # fixed: live/thinking block, then tools, then streaming answer below.
+        if self.tools_block.msg_id is None:
+            await self.tools_block.update(self._tools_html())
+
     async def add_text(self, delta: str, *, sep: bool = False) -> None:
         if not delta or self._finished:
             return
+        await self._ensure_tools_block()
         if sep and self.answer_buf.strip():
             self.answer_buf += "\n\n"
         self.answer_buf += delta
@@ -290,6 +297,9 @@ class TurnRenderer:
         self.tool_entries.append(entry)
         self._tool_map[tool_use_id] = entry
         await self.tools_block.update(self._tools_html())
+        if self.tool_count == 1:
+            # Show the first tool immediately even if the placeholder was just sent.
+            await self.tools_block.flush()
         await self.live.update(self._live_html())
 
     async def on_tool_result(self, tool_use_id: str, preview: str, is_error: bool) -> None:
@@ -360,6 +370,9 @@ class TurnRenderer:
         if self.tool_entries:
             await self.tools_block.close(final_text=self._tools_html(), final_markup=None)
             self._schedule_delete(self.tools_block.msg_id)
+        elif self.tools_block.msg_id is not None:
+            # Placeholder created to pin the layout before the answer; no tools ran.
+            await self.tools_block.close(delete=True)
         else:
             await self.tools_block.close()
 

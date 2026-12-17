@@ -36,6 +36,33 @@ MAX_PROMPT_BYTES = 120_000
 STREAM_LIMIT = 64 * 1024 * 1024
 
 
+def build_system_prompt(cfg: Config) -> str:
+    """Outbox rules plus the actual Telegram delivery environment from config."""
+    limit_mb = cfg.max_upload_bytes / (1024 * 1024)
+    limit = f"{limit_mb:g} MB"
+    if cfg.base_url:
+        backend = (
+            "a local Telegram Bot API server with extended limits (public Telegram cloud limits, "
+            "including the 50 MB upload cap, do NOT apply)"
+        )
+        incoming = "up to 2000 MB per file"
+    else:
+        backend = "the public Telegram Bot API (standard cloud limits apply)"
+        incoming = "up to 20 MB per file"
+    env = (
+        "\n\nCurrent Telegram delivery environment (from tgagent config):\n"
+        f"- Bot API backend: {backend}.\n"
+        f"- Outgoing file limit per message: {limit}. If a deliverable exceeds this limit the bridge "
+        "automatically splits it into .partNNN chunks and sends every part, so do not pre-split, "
+        "shrink, compress or downscale deliverables yourself unless the user asks.\n"
+        f"- Base any size-related decision or warning on this actual limit ({limit}); never assume "
+        "the public Telegram 50 MB cap when it differs. Do not add unsolicited warnings about "
+        "Telegram upload limits — the bridge handles delivery.\n"
+        f"- Incoming user uploads: {incoming}.\n"
+    )
+    return OUTBOX_PROMPT + env
+
+
 def flatten_content(content: Any) -> str:
     if content is None:
         return ""
@@ -149,7 +176,7 @@ class TurnRunner:
             "--permission-mode", "bypassPermissions",
         ]
         if self.cfg.outbox_enabled:
-            args += ["--append-system-prompt", OUTBOX_PROMPT]
+            args += ["--append-system-prompt", build_system_prompt(self.cfg)]
         if self.session_started and self.session_id:
             args += ["--resume", self.session_id]
         elif self.session_id:

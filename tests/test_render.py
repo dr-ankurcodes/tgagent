@@ -122,6 +122,37 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("some thoughts" in t for t in texts))
         self.assertIn(md_to_html("final answer"), texts)
 
+    async def test_answer_below_tools_block(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tidorder", ephemeral_ttl_s=0)
+        await r.start()
+        await r.add_text("Let me check.")
+        await r.answer.flush()
+        await r.on_tool_start("t1", "Bash", {"command": "ls"})
+        await r.tools_block.flush()
+        await r.add_text("\n\nDone listing.")
+        await r.answer.flush()
+        await r.finish(ok=True, stopped=False, error=None, result_text=None,
+                       duration_s=0.2, tool_count=1, num_turns=1)
+        visible = ui.visible()
+        idx_live = next(i for i, m in enumerate(visible) if "Done" in m["text"])
+        idx_tools = next(i for i, m in enumerate(visible) if "🔧 <b>Tools</b>" in m["text"])
+        idx_answer = next(i for i, m in enumerate(visible) if "Let me check." in m["text"])
+        self.assertLess(idx_live, idx_tools)
+        self.assertLess(idx_tools, idx_answer)
+        self.assertEqual(sum("🔧 <b>Tools</b>" in m["text"] for m in visible), 1)
+
+    async def test_no_tools_placeholder_removed(self):
+        ui = FakeMessenger()
+        r = TurnRenderer(ui, 1, 0, "tidnotools", ephemeral_ttl_s=0)
+        await r.start()
+        await r.add_text("hello")
+        await r.finish(ok=True, stopped=False, error=None, result_text="hello",
+                       duration_s=0.1, tool_count=0, num_turns=1)
+        texts = ui.visible_texts()
+        self.assertFalse(any("🔧" in t for t in texts))
+        self.assertIn(md_to_html("hello"), texts)
+
     async def test_keep_stopped_and_failed_status(self):
         for stopped in (True, False):
             ui = FakeMessenger()

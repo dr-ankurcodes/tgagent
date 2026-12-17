@@ -61,6 +61,15 @@ COMMANDS = [
     BotCommand("menu", "Open control panel"),
 ]
 
+# PTB's default HTTP timeouts (5s read/write, 20s media write) are too short for
+# file uploads: send_document can time out after Telegram already accepted the
+# file, which also leaves the outbox file unarchived and re-sent on every turn.
+CONNECT_TIMEOUT_S = 20.0
+READ_TIMEOUT_S = 120.0
+WRITE_TIMEOUT_S = 300.0
+MEDIA_WRITE_TIMEOUT_S = 600.0
+POOL_TIMEOUT_S = 10.0
+
 
 class PTBMessenger:
     """Messenger implementation backed by python-telegram-bot's Bot."""
@@ -170,21 +179,38 @@ class PTBMessenger:
             th = self._th(thread_id)
             if th is not None:
                 kwargs["message_thread_id"] = th
-            try:
-                msg = await self.bot.send_document(**kwargs)
-            except BadRequest as e:
-                if parse_mode and kwargs.get("caption"):
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
                     try:
+                        msg = await self.bot.send_document(**kwargs)
+                        return msg.message_id
+                    except BadRequest as e:
+                        if parse_mode and kwargs.get("caption"):
+                            try:
+                                fh.seek(0)
+                                kwargs["document"] = InputFile(fh, filename=p.name)
+                                kwargs["caption"] = strip_html(caption or "")[:1024]
+                                kwargs["parse_mode"] = None
+                                msg = await self.bot.send_document(**kwargs)
+                                return msg.message_id
+                            except RetryAfter:
+                                raise
+                            except Exception:
+                                raise e
+                        raise
+                except RetryAfter as e:
+                    last_exc = e
+                    wait = float(getattr(e, "retry_after", 1) or 1)
+                    logger.warning("Telegram flood wait (document): retry_after=%.1fs", wait)
+                    if attempt == 0:
+                        await asyncio.sleep(wait + 0.05)
                         fh.seek(0)
                         kwargs["document"] = InputFile(fh, filename=p.name)
-                        kwargs["caption"] = strip_html(caption or "")[:1024]
-                        kwargs["parse_mode"] = None
-                        msg = await self.bot.send_document(**kwargs)
-                    except Exception:
-                        raise e
-                else:
+                        continue
                     raise
-            return msg.message_id
+            assert last_exc is not None
+            raise last_exc
         finally:
             fh.close()
 
@@ -705,7 +731,15 @@ def build_application(cfg: Config, db: Database) -> tuple[Application, BotRuntim
             logger.debug("set_my_commands failed", exc_info=True)
         logger.info("bot started as @%s", application.bot.username)
 
-    builder = Application.builder().token(cfg.bot_token)
+    builder = (
+        Application.builder()
+        .token(cfg.bot_token)
+        .connect_timeout(CONNECT_TIMEOUT_S)
+        .read_timeout(READ_TIMEOUT_S)
+        .write_timeout(WRITE_TIMEOUT_S)
+        .media_write_timeout(MEDIA_WRITE_TIMEOUT_S)
+        .pool_timeout(POOL_TIMEOUT_S)
+    )
     if cfg.base_url:
         builder = builder.base_url(cfg.base_url)
         if cfg.base_file_url:

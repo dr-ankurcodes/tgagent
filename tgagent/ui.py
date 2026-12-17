@@ -4,7 +4,7 @@ import html as _html
 import re
 from typing import Any, Protocol, runtime_checkable
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 
 # ---------------------------------------------------------------------------

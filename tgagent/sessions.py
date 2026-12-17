@@ -315,6 +315,10 @@ class Topic:
             except Exception:
                 logger.exception("turn crashed")
                 await self._send_notice("❌ <b>Internal error</b> while running the turn (see logs).")
+                try:
+                    await self.refresh_card()
+                except Exception:
+                    pass
 
     async def _run_turn(self, user_text: str) -> None:
         pending = self.db.list_pending(self.chat_id, self.thread_id)
@@ -434,6 +438,7 @@ class Topic:
             with open(path, "rb") as src:
                 for i in range(n):
                     part = parts_dir / f"{name}.part{i + 1:03d}"
+                    part_paths.append(part)
                     remaining = min(limit, total - i * limit)
                     with open(part, "wb") as dst:
                         while remaining > 0:
@@ -442,7 +447,6 @@ class Topic:
                                 break
                             dst.write(buf)
                             remaining -= len(buf)
-                    part_paths.append(part)
             for i, part in enumerate(part_paths, 1):
                 cap = f"{name} · part {i}/{n} · {utils.human_size(part.stat().st_size)}"
                 if i == 1:
@@ -468,7 +472,7 @@ class Topic:
     async def send_workspace_file(self, relpath: str) -> None:
         relpath = (relpath or "").strip().strip("\"'")
         if not relpath:
-            await self._send_notice("Usage: <code>/send &lt;path&gt;</code> (path inside the workspace)")
+            await self._send_notice("No file selected. Reopen 📁 Files from the control panel.")
             return
         p = (self.workspace / relpath).resolve()
         if not utils.is_within(p, self.workspace) or not p.is_file():
@@ -540,6 +544,10 @@ class Topic:
         return self.mgr.model_label(model_id)
 
     async def set_effort(self, effort: str | None) -> None:
+        # "none" is the synthetic level shown for models without effort
+        # capabilities; storing it would pass an invalid --reasoning-effort none.
+        if effort == "none":
+            effort = None
         self.effort = effort
         self.db.update_topic(self.chat_id, self.thread_id, effort=effort)
         await self.refresh_card()
@@ -550,7 +558,7 @@ class Topic:
         return self.cfg.default_model or None
 
     def effective_effort(self) -> str | None:
-        if self.effort:
+        if self.effort and self.effort != "none":
             return self.effort
         mid = self.effective_model() or self.mgr.cli_default_model
         if mid and mid in self.mgr.effort_caps:
