@@ -466,7 +466,7 @@ class Topic:
         except Exception:
             pass
         notice_id = await self._upload_notice(
-            f"📤 <b>Downloading…</b> <code>{esc(name)}</code> · {detail}"
+            f"📥 <b>Downloading…</b> <code>{esc(name)}</code> · {detail}"
         )
         stop_action = asyncio.Event()
         action_task = asyncio.create_task(self._upload_action_loop(stop_action))

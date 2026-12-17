@@ -86,15 +86,16 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   model/effort changes apply next turn; starting a new session requires idle.
 - **Live turn block**: starts `⏳ Working… · 0:05` with a ⏹ Stop button,
   switches to `💭 Thinking… · 0:05` with the last ~800 chars of thinking
-  (expandable blockquote) once real thinking arrives. When tools actually run,
-  an expandable `🔧 Tools · N` section appears in the same message right below
-  the thinking block (⏳ running / ✅ done / ❌ error / ⏹ stopped, duration,
-  brief input and short output preview; last 8 tools shown); nothing is shown
-  until the first tool starts. The timer stops when the result arrives.
-  Success → `✅ Done · 12.4s · 2 tools` (thinking tail + tools kept), deleted
-  after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
+  (expandable blockquote) once real thinking arrives. The timer stops when the
+  result arrives. Success → `✅ Done · 12.4s · 2 tools` (thinking tail kept),
+  deleted after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
+- **Tools block**: a separate message (`🔧 Tools · N` + expandable blockquote
+  with ⏳ running / ✅ done / ❌ error / ⏹ stopped, duration, brief input and
+  short output preview; last 8 tools shown) created only once a tool actually
+  starts, updated live and deleted after `ephemeral_ttl_s`. Turn layout is
+  fixed: live thinking block first, then Tools block, then streaming answer.
 - **Answer**: text from all assistant steps streams into a separate message
-  below the live block (blank-line separated; split into extra messages only at
+  below the Tools block (blank-line separated; split into extra messages only at
   the end if too long); **errors** are a separate persistent UI-only message.
 - **Agent → you files**: the agent is told to put deliverable files directly in
   `outbox/`; after a successful turn the bot sends each as a document and moves
@@ -104,7 +105,7 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   50 MB cloud cap or pre-shrink/split large deliverables on its own.
 - **Upload progress cue**: before each outgoing file (outbox, split parts or
   📁 Files tap) the bot sends the `upload_document` chat action and posts a
-  temporary `📤 Downloading…` notice; the notice is deleted on success or edited
+  temporary `📥 Downloading…` notice; the notice is deleted on success or edited
   into the error notice on failure.
 - **Per-session model/effort** is stored in SQLite and passed each spawn
   (`-m <modelID>`, `--reasoning-effort <level>`); topics never affect each other.
@@ -169,7 +170,7 @@ it to the local server.
 | `models` | null | Model allowlist in the panel: `[{"id": "...", "label": "..."}]` or `["id"]`; `null` = all providers from `~/.qoder/settings.json` (built-in system models can be added explicitly) |
 | `default_model` | null | Model used by new topics/DMs until changed in the panel; `null` = CLI default (`-m` omitted) |
 | `default_effort` | `"max"` | Effort used by new topics/DMs until changed in the panel; `null` = `--reasoning-effort` omitted; only applied to models with known effort capabilities |
-| `ephemeral_ttl_s` | `5.0` | Seconds before the successful live block (with thinking/tools) auto-deletes; `Stopped`/`Failed` blocks and errors are kept; `0` disables |
+| `ephemeral_ttl_s` | `5.0` | Seconds before the successful live block (thinking tail) and the Tools block auto-delete; `Stopped`/`Failed` blocks and errors are kept; `0` disables |
 | `max_upload_mb` | 45 cloud / 1900 local | Above this, outgoing files are split into parts |
 | `quiet_window_s` | 1.4 | Coalescing quiet window |
 | `max_batch_wait_s` | 5.0 | Max hold time for a batch |
