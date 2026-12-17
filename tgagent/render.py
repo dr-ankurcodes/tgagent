@@ -140,14 +140,26 @@ def _tool_brief(name: str, inp: Any) -> str:
         return ""
 
 
+def _esc_tail(text: str, max_html: int) -> str:
+    if max_html <= 0 or not text:
+        return ""
+    tail = text[-max_html:]
+    out = esc(tail)
+    while len(out) > max_html and len(tail) > 1:
+        tail = tail[len(out) - max_html:]
+        out = esc(tail)
+    return out
+
+
 class TurnRenderer:
     """Renders one CLI turn into Telegram messages.
 
     One live block per turn: ``💭 Thinking… · 0:05`` with the thinking tail
-    (expandable blockquote), elapsed timer and a Stop button. On success it
-    turns into ``✅ Done …`` (deleted after the ephemeral TTL); on stop/failure
-    it becomes ``⏹ Stopped`` / ``❌ Failed`` and is kept. Tool cards and the
-    streaming answer are separate messages.
+    and, when tools actually run, an expandable tools section right below it
+    (both inside the same message), elapsed timer and a Stop button. On success
+    it turns into ``✅ Done …`` (deleted after the ephemeral TTL); on
+    stop/failure it becomes ``⏹ Stopped`` / ``❌ Failed`` and is kept. The
+    streaming answer is a separate message below the live block.
     """
 
     def __init__(self, ui: Messenger, chat_id: int, thread_id: int, turn_id: str,
@@ -164,7 +176,6 @@ class TurnRenderer:
         self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.5)
         self.thinking_buf = ""
         self.answer_buf = ""
-        self.tools_block = ThrottledMessage(ui, chat_id, thread_id, min_interval=0.8)
         self.tool_entries: list[dict[str, Any]] = []
         self._tool_map: dict[str, dict[str, Any]] = {}
         self.tool_count = 0
@@ -176,7 +187,7 @@ class TurnRenderer:
     # -- lifecycle -------------------------------------------------------
 
     async def start(self) -> None:
-        for ed in (self.live, self.answer, self.tools_block):
+        for ed in (self.live, self.answer):
             ed.start()
         try:
             await self.ui.send_action(self.chat_id, self.thread_id, "typing")
@@ -185,17 +196,28 @@ class TurnRenderer:
         await self.live.update(self._live_html(), markup=kb_stop(self.turn_id))
         self._tasks.append(asyncio.create_task(self._pulse()))
 
+    def _compose_live(self, head: str) -> str:
+        parts = [head]
+        tools_section = self._tools_html() if self.tool_entries else ""
+        if self.thinking_buf.strip():
+            tail = self.thinking_buf[-self.thinking_tail:]
+            budget = self.live_limit - len(head) - len(tools_section) - 100
+            if budget > 0:
+                tail_html = _esc_tail(tail, budget)
+                if tail_html:
+                    parts.append("<blockquote expandable>" + tail_html + "</blockquote>")
+        if tools_section:
+            parts.append(tools_section)
+        return "\n".join(parts)
+
     def _live_html(self) -> str:
         elapsed = int(time.monotonic() - self.t0)
         has_thinking = bool(self.thinking_buf.strip())
         label = "💭 <b>Thinking…</b>" if has_thinking else "⏳ <b>Working…</b>"
-        s = f"{label} · {elapsed // 60}:{elapsed % 60:02d}"
+        head = f"{label} · {elapsed // 60}:{elapsed % 60:02d}"
         if self.phase:
-            s += f" · {esc(self.phase)}"
-        if has_thinking:
-            tail = self.thinking_buf[-self.thinking_tail:]
-            s += "\n<blockquote expandable>" + esc(tail) + "</blockquote>"
-        return s
+            head += f" · {esc(self.phase)}"
+        return self._compose_live(head)
 
     async def _pulse(self) -> None:
         try:
@@ -245,16 +267,9 @@ class TurnRenderer:
         self.thinking_buf += delta
         await self.live.update(self._live_html())
 
-    async def _ensure_tools_block(self) -> None:
-        # Send the tools card before the answer message so the layout stays
-        # fixed: live/thinking block, then tools, then streaming answer below.
-        if self.tools_block.msg_id is None:
-            await self.tools_block.update(self._tools_html())
-
     async def add_text(self, delta: str, *, sep: bool = False) -> None:
         if not delta or self._finished:
             return
-        await self._ensure_tools_block()
         if sep and self.answer_buf.strip():
             self.answer_buf += "\n\n"
         self.answer_buf += delta
@@ -265,11 +280,13 @@ class TurnRenderer:
 
     def _tools_html(self) -> str:
         total = len(self.tool_entries)
-        lines = [f"🔧 <b>Tools</b> · {total}"]
+        if not total:
+            return ""
+        body: list[str] = []
         shown = self.tool_entries[-8:]
         hidden = total - len(shown)
         if hidden > 0:
-            lines.append(f"<i>… {hidden} earlier tool{'s' if hidden != 1 else ''}</i>")
+            body.append(f"<i>… {hidden} earlier tool{'s' if hidden != 1 else ''}</i>")
         icons = {"run": "⏳", "ok": "✅", "err": "❌", "stop": "⏹"}
         for e in shown:
             icon = icons.get(e["status"], "⏳")
@@ -282,8 +299,11 @@ class TurnRenderer:
             pv = " ".join((e.get("preview") or "").split())[:100]
             if pv and e["status"] != "run":
                 line += f"\n   <code>{esc(pv)}</code>"
-            lines.append(line)
-        return "\n".join(lines)
+            body.append(line)
+        return (
+            f"🔧 <b>Tools</b> · {total}\n"
+            "<blockquote expandable>" + "\n".join(body) + "</blockquote>"
+        )
 
     async def on_tool_start(self, tool_use_id: str, name: str, input_obj: Any) -> None:
         if self._finished:
@@ -296,10 +316,6 @@ class TurnRenderer:
         }
         self.tool_entries.append(entry)
         self._tool_map[tool_use_id] = entry
-        await self.tools_block.update(self._tools_html())
-        if self.tool_count == 1:
-            # Show the first tool immediately even if the placeholder was just sent.
-            await self.tools_block.flush()
         await self.live.update(self._live_html())
 
     async def on_tool_result(self, tool_use_id: str, preview: str, is_error: bool) -> None:
@@ -311,7 +327,6 @@ class TurnRenderer:
         e["status"] = "err" if is_error else "ok"
         e["dur"] = time.monotonic() - e["t0"]
         e["preview"] = preview or ""
-        await self.tools_block.update(self._tools_html())
         self.phase = ""
         await self.live.update(self._live_html())
 
@@ -347,34 +362,24 @@ class TurnRenderer:
             await self.answer.close()
 
         # Final live block (Stop button removed).
-        dur = duration_s
-        if stopped:
-            final = f"⏹ <b>Stopped</b> · {dur:.1f}s"
-        elif ok:
-            final = f"✅ <b>Done</b> · {dur:.1f}s"
-            if tool_count:
-                final += f" · {tool_count} tools"
-            if self.thinking_buf.strip():
-                # keep the thinking tail visible until the message auto-deletes
-                final += "\n<blockquote expandable>" + esc(self.thinking_buf[-self.thinking_tail:]) + "</blockquote>"
-        else:
-            final = f"❌ <b>Failed</b> · {dur:.1f}s"
-        await self.live.close(final_text=final, final_markup=None)
-        if ok:
-            # Keep Stopped/Failed blocks; only successful Done blocks self-erase.
-            self._schedule_delete(self.live.msg_id)
         for e in self.tool_entries:
             if e["status"] == "run":
                 e["status"] = "stop"
                 e["preview"] = ""
-        if self.tool_entries:
-            await self.tools_block.close(final_text=self._tools_html(), final_markup=None)
-            self._schedule_delete(self.tools_block.msg_id)
-        elif self.tools_block.msg_id is not None:
-            # Placeholder created to pin the layout before the answer; no tools ran.
-            await self.tools_block.close(delete=True)
+        dur = duration_s
+        if stopped:
+            head = f"⏹ <b>Stopped</b> · {dur:.1f}s"
+        elif ok:
+            head = f"✅ <b>Done</b> · {dur:.1f}s"
+            if tool_count:
+                head += f" · {tool_count} tools"
         else:
-            await self.tools_block.close()
+            head = f"❌ <b>Failed</b> · {dur:.1f}s"
+        final = self._compose_live(head)
+        await self.live.close(final_text=final, final_markup=None)
+        if ok:
+            # Keep Stopped/Failed blocks; only successful Done blocks self-erase.
+            self._schedule_delete(self.live.msg_id)
 
         if not ok and not stopped and error:
             err = error.strip()

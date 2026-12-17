@@ -144,14 +144,17 @@ class TestUtils(unittest.TestCase):
             (ws / "__pycache__" / "x.pyc").write_bytes(b"x")
             (ws / "uploads" / "__pycache__").mkdir()
             (ws / "uploads" / "__pycache__" / "y.pyc").write_bytes(b"y")
+            (ws / ".tmp_send").mkdir()
+            (ws / ".tmp_send" / "big.part001").write_bytes(b"p")
             rels = [r for r, _ in utils.list_workspace_files(ws)]
             self.assertIn("uploads/a.txt", rels)
             self.assertIn(".dotfile", rels)
             self.assertIn(".hidden/x.txt", rels)
             self.assertIn("outbox/new.txt", rels)
-            self.assertNotIn("outbox/.sent/old.txt", rels)
-            self.assertNotIn("outbox/.cleared/old2.txt", rels)
+            self.assertIn("outbox/.sent/old.txt", rels)
+            self.assertIn("outbox/.cleared/old2.txt", rels)
             self.assertFalse(any("__pycache__" in r for r in rels))
+            self.assertFalse(any(".tmp_send" in r for r in rels))
 
     def test_delete_cli_project(self):
         with tempfile.TemporaryDirectory() as td:

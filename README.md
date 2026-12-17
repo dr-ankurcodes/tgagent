@@ -57,7 +57,7 @@ Sending a normal message or file to the agent also closes the panel.
 | --- | --- |
 | 🤖 Model | Choose the model for this topic/session |
 | 🎚 Effort | Effort levels supported by the current model (from `~/.qoder/settings.json` `capabilities.thinking.supportedEffortLevels`); models without effort capabilities show only `none` |
-| 📁 Files | 20 newest workspace files (hidden files included; `__pycache__`, `outbox/.sent`, `outbox/.cleared`, `.tmp_send` skipped); tap to send |
+| 📁 Files | 20 newest files across the whole workspace (hidden files and `outbox/.sent` included; only `__pycache__` and `.tmp_send` skipped); tap to send |
 | 📊 Status | Session status (same content as the pinned block) |
 | 🆕 New Session | Start a new session; keeps workspace files |
 | 🗑 New Session + Clear Old Data | Start a new session and delete workspace files (inline confirmation, 60 s, issuer only) |
@@ -86,23 +86,26 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   model/effort changes apply next turn; starting a new session requires idle.
 - **Live turn block**: starts `⏳ Working… · 0:05` with a ⏹ Stop button,
   switches to `💭 Thinking… · 0:05` with the last ~800 chars of thinking
-  (expandable blockquote) once real thinking arrives. The timer stops when the
-  result arrives. Success → `✅ Done · 12.4s · 2 tools` (thinking tail kept),
-  deleted after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
-- **Tools block**: one message per turn (`🔧 Tools · N`) updated live as tools
-  start (⏳) and finish (✅/❌ with duration & short output preview); deleted
-  after `ephemeral_ttl_s` at turn end. Message order is fixed within a turn:
-  live thinking block, then tools block, then streaming answer below it.
-  **Answer** text from all assistant steps
-  streams into the same message (blank-line separated; split into extra
-  messages only at the end if too long); **errors** are a separate persistent
-  UI-only message.
+  (expandable blockquote) once real thinking arrives. When tools actually run,
+  an expandable `🔧 Tools · N` section appears in the same message right below
+  the thinking block (⏳ running / ✅ done / ❌ error / ⏹ stopped, duration,
+  brief input and short output preview; last 8 tools shown); nothing is shown
+  until the first tool starts. The timer stops when the result arrives.
+  Success → `✅ Done · 12.4s · 2 tools` (thinking tail + tools kept), deleted
+  after `ephemeral_ttl_s`; `⏹ Stopped` / `❌ Failed` blocks are kept.
+- **Answer**: text from all assistant steps streams into a separate message
+  below the live block (blank-line separated; split into extra messages only at
+  the end if too long); **errors** are a separate persistent UI-only message.
 - **Agent → you files**: the agent is told to put deliverable files directly in
   `outbox/`; after a successful turn the bot sends each as a document and moves
   it to `outbox/.sent/<timestamp>/`. The agent's system prompt also states the
   current Bot API backend and effective limits from config (local server
   1900 MB vs cloud 45 MB, plus incoming limits) so it does not assume Telegram's
   50 MB cloud cap or pre-shrink/split large deliverables on its own.
+- **Upload progress cue**: before each outgoing file (outbox, split parts or
+  📁 Files tap) the bot sends the `upload_document` chat action and posts a
+  temporary `📤 Downloading…` notice; the notice is deleted on success or edited
+  into the error notice on failure.
 - **Per-session model/effort** is stored in SQLite and passed each spawn
   (`-m <modelID>`, `--reasoning-effort <level>`); topics never affect each other.
   New topics/DMs use `default_model` / `default_effort` (`default_effort` only
@@ -166,7 +169,7 @@ it to the local server.
 | `models` | null | Model allowlist in the panel: `[{"id": "...", "label": "..."}]` or `["id"]`; `null` = all providers from `~/.qoder/settings.json` (built-in system models can be added explicitly) |
 | `default_model` | null | Model used by new topics/DMs until changed in the panel; `null` = CLI default (`-m` omitted) |
 | `default_effort` | `"max"` | Effort used by new topics/DMs until changed in the panel; `null` = `--reasoning-effort` omitted; only applied to models with known effort capabilities |
-| `ephemeral_ttl_s` | `5.0` | Seconds before the successful live block (with thinking tail) and tool cards auto-delete; `Stopped`/`Failed` blocks and errors are kept; `0` disables |
+| `ephemeral_ttl_s` | `5.0` | Seconds before the successful live block (with thinking/tools) auto-deletes; `Stopped`/`Failed` blocks and errors are kept; `0` disables |
 | `max_upload_mb` | 45 cloud / 1900 local | Above this, outgoing files are split into parts |
 | `quiet_window_s` | 1.4 | Coalescing quiet window |
 | `max_batch_wait_s` | 5.0 | Max hold time for a batch |

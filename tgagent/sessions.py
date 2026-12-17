@@ -409,6 +409,46 @@ class Topic:
             utils.archive_sent_files(self.workspace, sent)
             self._ws_cache = None
 
+    async def _upload_notice(self, html: str) -> int | None:
+        try:
+            return await self.ui.send_text(self.chat_id, self.thread_id, html, parse_mode="HTML")
+        except Exception:
+            logger.debug("upload notice send failed", exc_info=True)
+            return None
+
+    async def _close_upload_notice(self, notice_id: int | None, error_html: str | None) -> None:
+        if error_html is not None:
+            if notice_id is not None:
+                try:
+                    await self.ui.edit_text(
+                        self.chat_id, notice_id, error_html, parse_mode="HTML", reply_markup=None,
+                    )
+                    return
+                except Exception:
+                    logger.debug("upload error edit failed", exc_info=True)
+            await self._send_notice(error_html)
+            return
+        if notice_id is not None:
+            try:
+                await self.ui.delete_message(self.chat_id, notice_id)
+            except Exception:
+                logger.debug("upload notice delete failed", exc_info=True)
+
+    async def _upload_action_loop(self, stop: asyncio.Event) -> None:
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=4.0)
+                    return
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    await self.ui.send_action(self.chat_id, self.thread_id, "upload_document")
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            pass
+
     async def _send_file_path(self, path: Path) -> bool:
         try:
             st = path.stat()
@@ -417,55 +457,81 @@ class Topic:
             return False
         name = path.name
         limit = self.cfg.max_upload_bytes
-        if st.st_size <= limit:
-            try:
-                await self.ui.send_document(
-                    self.chat_id, self.thread_id, str(path),
-                    caption=f"{name} · {utils.human_size(st.st_size)}",
-                )
-                return True
-            except Exception as e:
-                await self._send_notice(f"❌ Could not send <code>{esc(name)}</code>: {esc(str(e)[:200])}")
-                return False
-
-        # Split large file into parts (raw byte chunks, concatenate to restore).
-        parts_dir = self.workspace / ".tmp_send"
-        parts_dir.mkdir(exist_ok=True)
-        part_paths: list[Path] = []
+        n_parts = max(1, (st.st_size + limit - 1) // limit)
+        detail = utils.human_size(st.st_size)
+        if n_parts > 1:
+            detail += f" in {n_parts} parts"
         try:
-            total = st.st_size
-            n = (total + limit - 1) // limit
-            with open(path, "rb") as src:
-                for i in range(n):
-                    part = parts_dir / f"{name}.part{i + 1:03d}"
-                    part_paths.append(part)
-                    remaining = min(limit, total - i * limit)
-                    with open(part, "wb") as dst:
-                        while remaining > 0:
-                            buf = src.read(min(1024 * 1024, remaining))
-                            if not buf:
-                                break
-                            dst.write(buf)
-                            remaining -= len(buf)
-            for i, part in enumerate(part_paths, 1):
-                cap = f"{name} · part {i}/{n} · {utils.human_size(part.stat().st_size)}"
-                if i == 1:
-                    cap += " — reassemble in order (cat parts > file)"
-                await self.ui.send_document(self.chat_id, self.thread_id, str(part), caption=cap)
+            await self.ui.send_action(self.chat_id, self.thread_id, "upload_document")
+        except Exception:
+            pass
+        notice_id = await self._upload_notice(
+            f"📤 <b>Downloading…</b> <code>{esc(name)}</code> · {detail}"
+        )
+        stop_action = asyncio.Event()
+        action_task = asyncio.create_task(self._upload_action_loop(stop_action))
+        part_paths: list[Path] = []
+        parts_dir = self.workspace / ".tmp_send"
+        try:
+            if n_parts == 1:
+                try:
+                    await self.ui.send_document(
+                        self.chat_id, self.thread_id, str(path),
+                        caption=f"{name} · {utils.human_size(st.st_size)}",
+                    )
+                except Exception as e:
+                    await self._close_upload_notice(
+                        notice_id, f"❌ Could not send <code>{esc(name)}</code>: {esc(str(e)[:200])}"
+                    )
+                    return False
+                await self._close_upload_notice(notice_id, None)
+                return True
+
+            # Split large file into parts (raw byte chunks, concatenate to restore).
+            parts_dir.mkdir(exist_ok=True)
+            try:
+                total = st.st_size
+                with open(path, "rb") as src:
+                    for i in range(n_parts):
+                        part = parts_dir / f"{name}.part{i + 1:03d}"
+                        part_paths.append(part)
+                        remaining = min(limit, total - i * limit)
+                        with open(part, "wb") as dst:
+                            while remaining > 0:
+                                buf = src.read(min(1024 * 1024, remaining))
+                                if not buf:
+                                    break
+                                dst.write(buf)
+                                remaining -= len(buf)
+                for i, part in enumerate(part_paths, 1):
+                    cap = f"{name} · part {i}/{n_parts} · {utils.human_size(part.stat().st_size)}"
+                    if i == 1:
+                        cap += " — reassemble in order (cat parts > file)"
+                    await self.ui.send_document(self.chat_id, self.thread_id, str(part), caption=cap)
+            except Exception as e:
+                await self._close_upload_notice(
+                    notice_id, f"❌ Failed sending split file <code>{esc(name)}</code>: {esc(str(e)[:200])}"
+                )
+                return False
+            await self._close_upload_notice(notice_id, None)
             return True
-        except Exception as e:
-            await self._send_notice(f"❌ Failed sending split file <code>{esc(name)}</code>: {esc(str(e)[:200])}")
-            return False
         finally:
+            stop_action.set()
+            action_task.cancel()
+            try:
+                await action_task
+            except (asyncio.CancelledError, Exception):
+                pass
             for p in part_paths:
                 try:
                     p.unlink()
                 except OSError:
                     pass
-            try:
-                parts_dir.rmdir()
-            except OSError:
-                pass
+            if part_paths:
+                try:
+                    parts_dir.rmdir()
+                except OSError:
+                    pass
 
     # -- workspace file commands -------------------------------------------
 

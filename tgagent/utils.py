@@ -159,25 +159,14 @@ def clear_workspace(workspace: Path) -> tuple[int, int]:
 def list_workspace_files(workspace: Path, limit: int = 20) -> list[tuple[str, int]]:
     """List workspace files (relative paths, newest first), including hidden files.
 
-    Skips __pycache__ and tgagent's internal temp/archive dirs: .tmp_send, outbox/.sent, outbox/.cleared.
+    Covers the whole workspace except __pycache__ and .tmp_send directories.
     """
     out: list[tuple[float, str, int]] = []
     if not workspace.is_dir():
         return []
     ws = workspace.resolve()
     for root, dirs, files in os.walk(ws):
-        rel_root = Path(root).relative_to(ws)
-        pruned = []
-        for d in dirs:
-            rp = rel_root / d
-            if d == "__pycache__":
-                continue
-            if d == ".tmp_send" and rel_root == Path("."):
-                continue
-            if len(rp.parts) == 2 and rp.parts[0] == "outbox" and d in (".sent", ".cleared"):
-                continue
-            pruned.append(d)
-        dirs[:] = pruned
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".tmp_send")]
         for f in files:
             p = Path(root) / f
             try:

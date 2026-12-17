@@ -26,10 +26,12 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         await r.answer.flush()
         self.assertTrue(any("<b>world</b>" in t for t in ui.visible_texts()))
 
+        self.assertFalse(any("🔧" in t for t in ui.visible_texts()))
         await r.on_tool_start("tool1", "Bash", {"command": "echo hi"})
+        await r.live.flush()
         self.assertTrue(any("Bash" in t and "echo hi" in t for t in ui.visible_texts()))
         await r.on_tool_result("tool1", "hi", False)
-        await r.tools_block.flush()
+        await r.live.flush()
         self.assertTrue(any("✅" in t for t in ui.visible_texts()))
         self.assertEqual(sum("🔧 <b>Tools</b>" in t for t in ui.visible_texts()), 1)
 
@@ -87,16 +89,17 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         await r.start()
         await r.on_tool_start("a", "Bash", {"command": "echo one"})
         await r.on_tool_start("b", "Write", {"file_path": "/tmp/x.txt"})
-        await r.tools_block.flush()
+        await r.live.flush()
         tools_msgs = [m for m in ui.visible() if "🔧 <b>Tools</b>" in m["text"]]
         self.assertEqual(len(tools_msgs), 1)
         txt = tools_msgs[0]["text"]
         self.assertIn("echo one", txt)
         self.assertIn("/tmp/x.txt", txt)
         self.assertIn("Tools</b> · 2", txt)
+        self.assertIn("<blockquote expandable>", txt.split("🔧 <b>Tools</b>")[1])
         await r.on_tool_result("a", "one", False)
         await r.on_tool_result("b", "oops", True)
-        await r.tools_block.flush()
+        await r.live.flush()
         tools_msgs = [m for m in ui.visible() if "🔧 <b>Tools</b>" in m["text"]]
         self.assertEqual(len(tools_msgs), 1)
         self.assertIn("✅", tools_msgs[0]["text"])
@@ -111,6 +114,7 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         await r.add_thinking("some thoughts")
         await r.on_tool_start("t1", "Bash", {"command": "echo hi"})
         await r.on_tool_result("t1", "hi", False)
+        await r.live.flush()
         self.assertTrue(any("Bash" in t for t in ui.visible_texts()))
         await r.finish(ok=True, stopped=False, error=None, result_text="final answer",
                        duration_s=0.2, tool_count=1, num_turns=1)
@@ -129,24 +133,25 @@ class TestRenderer(unittest.IsolatedAsyncioTestCase):
         await r.add_text("Let me check.")
         await r.answer.flush()
         await r.on_tool_start("t1", "Bash", {"command": "ls"})
-        await r.tools_block.flush()
+        await r.live.flush()
         await r.add_text("\n\nDone listing.")
         await r.answer.flush()
         await r.finish(ok=True, stopped=False, error=None, result_text=None,
                        duration_s=0.2, tool_count=1, num_turns=1)
         visible = ui.visible()
-        idx_live = next(i for i, m in enumerate(visible) if "Done" in m["text"])
-        idx_tools = next(i for i, m in enumerate(visible) if "🔧 <b>Tools</b>" in m["text"])
+        idx_live = next(i for i, m in enumerate(visible) if "✅ <b>Done</b>" in m["text"])
         idx_answer = next(i for i, m in enumerate(visible) if "Let me check." in m["text"])
-        self.assertLess(idx_live, idx_tools)
-        self.assertLess(idx_tools, idx_answer)
+        self.assertLess(idx_live, idx_answer)
+        self.assertIn("🔧 <b>Tools</b>", visible[idx_live]["text"])
         self.assertEqual(sum("🔧 <b>Tools</b>" in m["text"] for m in visible), 1)
 
-    async def test_no_tools_placeholder_removed(self):
+    async def test_no_tools_section_without_tools(self):
         ui = FakeMessenger()
         r = TurnRenderer(ui, 1, 0, "tidnotools", ephemeral_ttl_s=0)
         await r.start()
         await r.add_text("hello")
+        await r.answer.flush()
+        self.assertFalse(any("🔧" in t for t in ui.visible_texts()))
         await r.finish(ok=True, stopped=False, error=None, result_text="hello",
                        duration_s=0.1, tool_count=0, num_turns=1)
         texts = ui.visible_texts()

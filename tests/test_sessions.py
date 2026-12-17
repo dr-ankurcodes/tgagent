@@ -339,6 +339,8 @@ class TestTopic(unittest.IsolatedAsyncioTestCase):
         (self.topic.workspace / "hello.txt").write_text("hi")
         await self.topic.send_workspace_file("hello.txt")
         self.assertEqual(len(self.ui.documents), 1)
+        self.assertTrue(any(a[2] == "upload_document" for a in self.ui.actions))
+        self.assertFalse(any("Downloading" in t for t in self.ui.visible_texts()))
         await self.topic.send_workspace_file("../outside.txt")
         self.assertEqual(len(self.ui.documents), 1)
         self.assertTrue(any("File not found" in t for t in self.ui.visible_texts()))
