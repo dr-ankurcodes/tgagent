@@ -194,6 +194,10 @@ class TurnRunner:
         renderer = TurnRenderer(
             self.ui, self.chat_id, self.thread_id, self.turn_id,
             ephemeral_ttl_s=self.cfg.ephemeral_ttl_s,
+            status_pulse_s=self.cfg.status_pulse_s,
+            live_interval_s=self.cfg.live_edit_interval_s,
+            answer_interval_s=self.cfg.answer_edit_interval_s,
+            tools_interval_s=self.cfg.tools_edit_interval_s,
         )
         await renderer.start()
         outcome = TurnOutcome(ok=False, session_id=self.session_id)

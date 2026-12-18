@@ -7,9 +7,11 @@ import os
 import shutil
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable, TypeVar
 
 from telegram import (
     Bot,
@@ -71,15 +73,80 @@ MEDIA_WRITE_TIMEOUT_S = 600.0
 POOL_TIMEOUT_S = 10.0
 
 
+T = TypeVar("T")
+
+
+class ChatFloodGate:
+    """Shared per-chat gate: serializes requests and pauses all callers on RetryAfter."""
+
+    def __init__(self) -> None:
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._blocked_until: dict[int, float] = {}
+
+    @asynccontextmanager
+    async def slot(self, chat_id: int):
+        lock = self._locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[chat_id] = lock
+        async with lock:
+            while True:
+                until = self._blocked_until.get(chat_id, 0.0)
+                delay = until - time.monotonic()
+                if delay <= 0:
+                    break
+                await asyncio.sleep(delay + 0.05)
+            yield
+
+    def block(self, chat_id: int, exc: RetryAfter) -> float:
+        raw = getattr(exc, "retry_after", 1)
+        if isinstance(raw, timedelta):
+            wait = raw.total_seconds()
+        else:
+            try:
+                wait = float(raw or 1)
+            except (TypeError, ValueError):
+                wait = 1.0
+        if wait <= 0:
+            wait = 1.0
+        until = time.monotonic() + wait
+        if until > self._blocked_until.get(chat_id, 0.0):
+            self._blocked_until[chat_id] = until
+        return wait
+
+    def is_blocked(self, chat_id: int) -> bool:
+        return self._blocked_until.get(chat_id, 0.0) > time.monotonic()
+
+
 class PTBMessenger:
     """Messenger implementation backed by python-telegram-bot's Bot."""
 
     def __init__(self, bot: Bot):
         self.bot = bot
+        self.gate = ChatFloodGate()
 
     @staticmethod
     def _th(thread_id: int | None) -> int | None:
         return thread_id if thread_id else None
+
+    async def _attempt(self, chat_id: int, label: str, fn: Callable[[], Awaitable[T]]) -> T:
+        async with self.gate.slot(chat_id):
+            try:
+                return await fn()
+            except RetryAfter as e:
+                wait = self.gate.block(chat_id, e)
+                logger.warning("Telegram flood wait (%s): retry_after=%.1fs", label, wait)
+                raise
+
+    async def _with_retry(self, chat_id: int, label: str, fn: Callable[[], Awaitable[T]]) -> T:
+        for attempt in range(2):
+            try:
+                return await self._attempt(chat_id, label, fn)
+            except RetryAfter:
+                if attempt == 0:
+                    continue
+                raise
+        raise RuntimeError("unreachable")
 
     async def send_text(self, chat_id: int, thread_id: int, text: str, *, parse_mode: str | None = "HTML",
                         reply_markup: Any = None, silent: bool = False) -> int:
@@ -94,31 +161,25 @@ class PTBMessenger:
         th = self._th(thread_id)
         if th is not None:
             kwargs["message_thread_id"] = th
-        last_exc: Exception | None = None
-        for attempt in range(2):
+
+        async def _send() -> int:
             try:
                 msg = await self.bot.send_message(**kwargs)
                 return msg.message_id
-            except RetryAfter as e:
-                last_exc = e
-                wait = float(getattr(e, "retry_after", 1) or 1)
-                logger.warning("Telegram flood wait (send): retry_after=%.1fs", wait)
-                if attempt == 0:
-                    await asyncio.sleep(wait + 0.05)
-                    continue
-                raise
             except BadRequest as e:
-                if parse_mode:
+                if kwargs.get("parse_mode"):
                     try:
                         kwargs["text"] = strip_html(text or "")[:4096]
                         kwargs["parse_mode"] = None
                         msg = await self.bot.send_message(**kwargs)
                         return msg.message_id
+                    except RetryAfter:
+                        raise
                     except Exception:
                         raise e
-                raise
-        assert last_exc is not None
-        raise last_exc
+                raise e
+
+        return await self._with_retry(chat_id, "send", _send)
 
     async def edit_text(self, chat_id: int, message_id: int, text: str, *, parse_mode: str | None = "HTML",
                         reply_markup: Any = None) -> None:
@@ -130,37 +191,40 @@ class PTBMessenger:
             # Passing an empty inline keyboard removes any existing keyboard.
             "reply_markup": reply_markup if reply_markup is not None else InlineKeyboardMarkup([]),
         }
-        for attempt in range(2):
+
+        async def _edit() -> None:
             try:
                 await self.bot.edit_message_text(**kwargs)
                 return
-            except RetryAfter as e:
-                wait = float(getattr(e, "retry_after", 1) or 1)
-                logger.warning("Telegram flood wait (edit): retry_after=%.1fs", wait)
-                if attempt == 0:
-                    await asyncio.sleep(wait + 0.05)
-                    continue
-                raise
             except BadRequest as e:
                 if "not modified" in str(e).lower():
                     return
-                if parse_mode:
+                if kwargs.get("parse_mode"):
                     try:
                         kwargs["text"] = strip_html(text or "")[:4096]
                         kwargs["parse_mode"] = None
                         await self.bot.edit_message_text(**kwargs)
                         return
+                    except RetryAfter:
+                        raise
                     except BadRequest as e2:
                         if "not modified" in str(e2).lower():
                             return
                         raise e
                     except Exception:
                         raise e
-                raise
+                raise e
+
+        await self._with_retry(chat_id, "edit", _edit)
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         try:
-            await self.bot.delete_message(chat_id=chat_id, message_id=message_id)
+            async with self.gate.slot(chat_id):
+                try:
+                    await self.bot.delete_message(chat_id=chat_id, message_id=message_id)
+                except RetryAfter as e:
+                    wait = self.gate.block(chat_id, e)
+                    logger.warning("Telegram flood wait (delete): retry_after=%.1fs", wait)
         except Exception:
             pass
 
@@ -179,42 +243,35 @@ class PTBMessenger:
             th = self._th(thread_id)
             if th is not None:
                 kwargs["message_thread_id"] = th
-            last_exc: Exception | None = None
-            for attempt in range(2):
+
+            async def _send() -> int:
+                fh.seek(0)
+                kwargs["document"] = InputFile(fh, filename=p.name)
                 try:
-                    try:
-                        msg = await self.bot.send_document(**kwargs)
-                        return msg.message_id
-                    except BadRequest as e:
-                        if parse_mode and kwargs.get("caption"):
-                            try:
-                                fh.seek(0)
-                                kwargs["document"] = InputFile(fh, filename=p.name)
-                                kwargs["caption"] = strip_html(caption or "")[:1024]
-                                kwargs["parse_mode"] = None
-                                msg = await self.bot.send_document(**kwargs)
-                                return msg.message_id
-                            except RetryAfter:
-                                raise
-                            except Exception:
-                                raise e
-                        raise
-                except RetryAfter as e:
-                    last_exc = e
-                    wait = float(getattr(e, "retry_after", 1) or 1)
-                    logger.warning("Telegram flood wait (document): retry_after=%.1fs", wait)
-                    if attempt == 0:
-                        await asyncio.sleep(wait + 0.05)
-                        fh.seek(0)
-                        kwargs["document"] = InputFile(fh, filename=p.name)
-                        continue
-                    raise
-            assert last_exc is not None
-            raise last_exc
+                    msg = await self.bot.send_document(**kwargs)
+                    return msg.message_id
+                except BadRequest as e:
+                    if kwargs.get("parse_mode") and kwargs.get("caption"):
+                        try:
+                            fh.seek(0)
+                            kwargs["document"] = InputFile(fh, filename=p.name)
+                            kwargs["caption"] = strip_html(caption or "")[:1024]
+                            kwargs["parse_mode"] = None
+                            msg = await self.bot.send_document(**kwargs)
+                            return msg.message_id
+                        except RetryAfter:
+                            raise
+                        except Exception:
+                            raise e
+                    raise e
+
+            return await self._with_retry(chat_id, "document", _send)
         finally:
             fh.close()
 
     async def send_action(self, chat_id: int, thread_id: int, action: str = "typing") -> None:
+        if self.gate.is_blocked(chat_id):
+            return
         try:
             kwargs: dict[str, Any] = {"chat_id": chat_id, "action": action}
             th = self._th(thread_id)

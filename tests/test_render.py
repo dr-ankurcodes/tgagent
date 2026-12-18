@@ -1,12 +1,39 @@
 import asyncio
 import unittest
 
-from tgagent.render import TurnRenderer
+from tgagent.render import ThrottledMessage, TurnRenderer
 from tgagent.ui import md_to_html
 from tests.fake_ui import FakeMessenger
 
 
 class TestRenderer(unittest.IsolatedAsyncioTestCase):
+    async def test_skip_identical_edits(self):
+        ui = FakeMessenger()
+        tm = ThrottledMessage(ui, 1, 0, min_interval=0)
+        tm.start()
+        await tm.update("hello")
+        mid = tm.msg_id
+        self.assertIsNotNone(mid)
+        edits_before = len(ui.messages[mid]["edits"])
+        await tm.update("hello")
+        await tm.flush()
+        self.assertEqual(len(ui.messages[mid]["edits"]), edits_before)
+        await tm.update("changed")
+        await tm.flush()
+        self.assertEqual(ui.messages[mid]["text"], "changed")
+        self.assertEqual(len(ui.messages[mid]["edits"]), edits_before + 1)
+        await tm.close()
+
+    async def test_configurable_intervals(self):
+        r = TurnRenderer(
+            FakeMessenger(), 1, 0, "tidcfg",
+            status_pulse_s=3.0, live_interval_s=4.0, answer_interval_s=5.0, tools_interval_s=6.0,
+        )
+        self.assertEqual(r.status_pulse_s, 3.0)
+        self.assertEqual(r.live.min_interval, 4.0)
+        self.assertEqual(r.answer.min_interval, 5.0)
+        self.assertEqual(r.tools_block.min_interval, 6.0)
+
     async def test_streaming_success(self):
         ui = FakeMessenger()
         r = TurnRenderer(ui, 1, 0, "tid1", ephemeral_ttl_s=0)

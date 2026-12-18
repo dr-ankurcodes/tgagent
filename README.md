@@ -107,6 +107,10 @@ DM) and updated in place — in groups/topics its only button is ☰ Menu; no ra
   📁 Files tap) the bot sends the `upload_document` chat action and posts a
   temporary `📥 Downloading…` notice; the notice is deleted on success or edited
   into the error notice on failure.
+- **Rate limiting**: on Telegram `RetryAfter`, a shared per-chat flood gate
+  pauses all sends/edits for that chat until the window passes (one backoff
+  instead of per-message retries); identical consecutive edits are skipped.
+  `status_pulse_s` and the `*_edit_interval_s` keys tune refresh smoothness.
 - **Per-session model/effort** is stored in SQLite and passed each spawn
   (`-m <modelID>`, `--reasoning-effort <level>`); topics never affect each other.
   New topics/DMs use `default_model` / `default_effort` (`default_effort` only
@@ -171,6 +175,10 @@ it to the local server.
 | `default_model` | null | Model used by new topics/DMs until changed in the panel; `null` = CLI default (`-m` omitted) |
 | `default_effort` | `"max"` | Effort used by new topics/DMs until changed in the panel; `null` = `--reasoning-effort` omitted; only applied to models with known effort capabilities |
 | `ephemeral_ttl_s` | `5.0` | Seconds before the successful live block (thinking tail) and the Tools block auto-delete; `Stopped`/`Failed` blocks and errors are kept; `0` disables |
+| `status_pulse_s` | `2.0` | Seconds between live block timer refreshes (typing action is renewed every ~4 s) |
+| `live_edit_interval_s` | `2.0` | Minimum seconds between edits of the live thinking block |
+| `answer_edit_interval_s` | `2.0` | Minimum seconds between edits of the streaming answer |
+| `tools_edit_interval_s` | `1.5` | Minimum seconds between edits of the Tools block |
 | `max_upload_mb` | 45 cloud / 1900 local | Above this, outgoing files are split into parts |
 | `quiet_window_s` | 1.4 | Coalescing quiet window |
 | `max_batch_wait_s` | 5.0 | Max hold time for a batch |

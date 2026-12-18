@@ -25,6 +25,10 @@ class Config:
     default_model: str | None = None
     default_effort: str | None = "max"
     ephemeral_ttl_s: float = 5.0
+    status_pulse_s: float = 2.0
+    live_edit_interval_s: float = 2.0
+    answer_edit_interval_s: float = 2.0
+    tools_edit_interval_s: float = 1.5
     max_upload_mb: float | None = None
     quiet_window_s: float = 1.4
     max_batch_wait_s: float = 5.0

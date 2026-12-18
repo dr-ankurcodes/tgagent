@@ -43,6 +43,8 @@ class ThrottledMessage:
         self.msg_id: int | None = None
         self._text: str | None = None
         self._markup: Any = _UNSET
+        self._sent_text: str | None = None
+        self._sent_markup: Any = _UNSET
         self._dirty = False
         self._closed = False
         self._last = 0.0
@@ -83,6 +85,8 @@ class ThrottledMessage:
             if self.msg_id is None and not text:
                 return
             markup = None if self._markup is _UNSET else self._markup
+            if self.msg_id is not None and text == self._sent_text and markup == self._sent_markup:
+                return
             self._last = time.monotonic()
             try:
                 if self.msg_id is None:
@@ -93,6 +97,8 @@ class ThrottledMessage:
                     await self.ui.edit_text(
                         self.chat_id, self.msg_id, text, parse_mode=self.parse_mode, reply_markup=markup
                     )
+                self._sent_text = text
+                self._sent_markup = markup
             except Exception:
                 logger.debug("telegram message update failed", exc_info=True)
 
@@ -163,7 +169,9 @@ class TurnRenderer:
     """
 
     def __init__(self, ui: Messenger, chat_id: int, thread_id: int, turn_id: str,
-                 *, thinking_tail: int = 800, live_limit: int = 3800, ephemeral_ttl_s: float = 8.0):
+                 *, thinking_tail: int = 800, live_limit: int = 3800, ephemeral_ttl_s: float = 8.0,
+                 status_pulse_s: float = 2.0, live_interval_s: float = 2.0,
+                 answer_interval_s: float = 2.0, tools_interval_s: float = 1.5):
         self.ui = ui
         self.chat_id = chat_id
         self.thread_id = thread_id
@@ -171,10 +179,12 @@ class TurnRenderer:
         self.thinking_tail = thinking_tail
         self.live_limit = live_limit
         self.ephemeral_ttl_s = ephemeral_ttl_s
+        self.status_pulse_s = max(0.5, float(status_pulse_s))
+        self.answer_interval_s = max(0.0, float(answer_interval_s))
         self._cleanup_tasks: list[asyncio.Task] = []
-        self.live = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.2)
-        self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=1.5)
-        self.tools_block = ThrottledMessage(ui, chat_id, thread_id, min_interval=0.8)
+        self.live = ThrottledMessage(ui, chat_id, thread_id, min_interval=max(0.0, float(live_interval_s)))
+        self.answer = ThrottledMessage(ui, chat_id, thread_id, min_interval=self.answer_interval_s)
+        self.tools_block = ThrottledMessage(ui, chat_id, thread_id, min_interval=max(0.0, float(tools_interval_s)))
         self.thinking_buf = ""
         self.answer_buf = ""
         self.tool_entries: list[dict[str, Any]] = []
@@ -213,14 +223,15 @@ class TurnRenderer:
 
     async def _pulse(self) -> None:
         try:
-            tick = 0
+            last_action = time.monotonic()
             while not self._finished:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(self.status_pulse_s)
                 if self._finished:
                     break
-                tick += 1
                 await self.live.update(self._live_html())
-                if tick % 4 == 0:
+                now = time.monotonic()
+                if now - last_action >= 4.0:
+                    last_action = now
                     try:
                         await self.ui.send_action(self.chat_id, self.thread_id, "typing")
                     except Exception:
@@ -308,7 +319,9 @@ class TurnRenderer:
         if had_answer:
             old_html = self.answer._text
             await self.answer.close(delete=True)
-            self.answer = ThrottledMessage(self.ui, self.chat_id, self.thread_id, min_interval=1.5)
+            self.answer = ThrottledMessage(
+                self.ui, self.chat_id, self.thread_id, min_interval=self.answer_interval_s
+            )
             self.answer.start()
         await self.tools_block.update(self._tools_html())
         if had_answer:
